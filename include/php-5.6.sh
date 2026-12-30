@@ -9,6 +9,12 @@
 #       https://github.com/oneinstack/oneinstack
 
 Install_PHP56() {
+  if [ "${PHP_ICU_PREPARED_FOR:-}" != "56" ]; then
+    type PHP_Prepare_ICU >/dev/null 2>&1 || [ ! -f "${oneinstack_dir}/include/php_icu.sh" ] || . "${oneinstack_dir}/include/php_icu.sh"
+    if type PHP_Prepare_ICU >/dev/null 2>&1; then
+      PHP_Prepare_ICU 56 || return 1
+    fi
+  fi
   pushd ${oneinstack_dir}/src > /dev/null
   if [ ! -e "/usr/local/lib/libiconv.la" ]; then
     tar xzf libiconv-${libiconv_ver}.tar.gz
@@ -91,8 +97,11 @@ Install_PHP56() {
   id -u ${run_user} >/dev/null 2>&1
   [ $? -ne 0 ] && useradd -g ${run_group} -M -s /sbin/nologin ${run_user}
 
-  tar xzf php-${php56_ver}.tar.gz
-  pushd php-${php56_ver} > /dev/null
+  if ! tar xzf php-${php56_ver}.tar.gz || ! pushd php-${php56_ver} > /dev/null; then
+    echo "${CFAILURE}PHP source extract failed, Please Contact the author! ${CEND}"
+    popd > /dev/null 2>&1 || true
+    return 1
+  fi
   [ -e ext/libxml/libxml.c ] && sed -i 's/ATTRIBUTE_UNUSED/__attribute__((unused))/g' ext/libxml/libxml.c
   if [ -e ext/openssl/php_openssl.h ] && ! grep -q '^#ifndef ERR_NUM_ERRORS' ext/openssl/php_openssl.h; then
     sed -i '/struct php_openssl_errors {/i #ifndef ERR_NUM_ERRORS\n#define ERR_NUM_ERRORS 16\n#endif' ext/openssl/php_openssl.h
@@ -116,41 +125,50 @@ Install_PHP56() {
   fi
   make clean
   [ ! -d "${php_install_dir}" ] && mkdir -p ${php_install_dir}
-  { [ ${RHEL_ver} -ge 9 >/dev/null 2>&1 ] || [ ${Debian_ver} -ge 10 >/dev/null 2>&1 ] || [ ${Ubuntu_ver} -ge 19 >/dev/null 2>&1 ]; } || intl_modules_options='--enable-intl'
+  local php56_build_ok=1
+  . "${oneinstack_dir}/include/php56_build.sh" || php56_build_ok=0
   [ "${phpcache_option}" == '1' ] && phpcache_arg='--enable-opcache' || phpcache_arg='--disable-opcache'
-  if [ "${apache_mode_option}" == '2' ]; then
-    ./configure --prefix=${php_install_dir} --with-config-file-path=${php_install_dir}/etc \
-    --with-config-file-scan-dir=${php_install_dir}/etc/php.d \
-    --with-apxs2=${apache_install_dir}/bin/apxs ${phpcache_arg} --disable-fileinfo \
-    --with-mysql=mysqlnd --with-mysqli=mysqlnd --with-pdo-mysql=mysqlnd \
-    --with-iconv-dir=/usr/local --with-freetype-dir=${freetype_install_dir} --with-jpeg-dir --with-png-dir --with-zlib \
-    --with-libxml-dir=/usr --enable-xml --disable-rpath --enable-bcmath --enable-shmop --enable-exif \
-    --enable-sysvsem --enable-inline-optimization ${php5_with_curl} --enable-mbregex \
-    --enable-mbstring --with-mcrypt --with-gd --enable-gd-native-ttf ${php5_with_openssl} \
-    --with-mhash --enable-pcntl --enable-sockets --with-xmlrpc --enable-ftp --with-xsl ${intl_modules_options} \
-    --with-gettext --enable-zip --enable-soap --disable-debug ${php_modules_options}
-  else
-    ./configure --prefix=${php_install_dir} --with-config-file-path=${php_install_dir}/etc \
-    --with-config-file-scan-dir=${php_install_dir}/etc/php.d \
-    --with-fpm-user=${run_user} --with-fpm-group=${run_group} --enable-fpm ${phpcache_arg} --disable-fileinfo \
-    --with-mysql=mysqlnd --with-mysqli=mysqlnd --with-pdo-mysql=mysqlnd \
-    --with-iconv-dir=/usr/local --with-freetype-dir=${freetype_install_dir} --with-jpeg-dir --with-png-dir --with-zlib \
-    --with-libxml-dir=/usr --enable-xml --disable-rpath --enable-bcmath --enable-shmop --enable-exif \
-    --enable-sysvsem --enable-inline-optimization ${php5_with_curl} --enable-mbregex \
-    --enable-mbstring --with-mcrypt --with-gd --enable-gd-native-ttf ${php5_with_openssl} \
-    --with-mhash --enable-pcntl --enable-sockets --with-xmlrpc --enable-ftp --with-xsl ${intl_modules_options} \
-    --with-gettext --enable-zip --enable-soap --disable-debug ${php_modules_options}
+  if [ "${php56_build_ok}" -eq 1 ]; then
+    if [ "${apache_mode_option}" == '2' ]; then
+      PHP56_Configure --prefix=${php_install_dir} --with-config-file-path=${php_install_dir}/etc \
+      --with-config-file-scan-dir=${php_install_dir}/etc/php.d \
+      --with-apxs2=${apache_install_dir}/bin/apxs ${phpcache_arg} --disable-fileinfo \
+      --with-mysql=mysqlnd --with-mysqli=mysqlnd --with-pdo-mysql=mysqlnd \
+      --with-iconv-dir=/usr/local --with-freetype-dir=${freetype_install_dir} --with-jpeg-dir --with-png-dir --with-zlib \
+      --with-libxml-dir=/usr --enable-xml --disable-rpath --enable-bcmath --enable-shmop --enable-exif \
+      --enable-sysvsem --enable-inline-optimization ${php5_with_curl} --enable-mbregex \
+      --enable-mbstring --with-mcrypt --with-gd --enable-gd-native-ttf ${php5_with_openssl} \
+      --with-mhash --enable-pcntl --enable-sockets --with-xmlrpc --enable-ftp --with-xsl --enable-intl \
+      --with-gettext --enable-zip --enable-soap --disable-debug ${php_modules_options} || php56_build_ok=0
+    else
+      PHP56_Configure --prefix=${php_install_dir} --with-config-file-path=${php_install_dir}/etc \
+      --with-config-file-scan-dir=${php_install_dir}/etc/php.d \
+      --with-fpm-user=${run_user} --with-fpm-group=${run_group} --enable-fpm ${phpcache_arg} --disable-fileinfo \
+      --with-mysql=mysqlnd --with-mysqli=mysqlnd --with-pdo-mysql=mysqlnd \
+      --with-iconv-dir=/usr/local --with-freetype-dir=${freetype_install_dir} --with-jpeg-dir --with-png-dir --with-zlib \
+      --with-libxml-dir=/usr --enable-xml --disable-rpath --enable-bcmath --enable-shmop --enable-exif \
+      --enable-sysvsem --enable-inline-optimization ${php5_with_curl} --enable-mbregex \
+      --enable-mbstring --with-mcrypt --with-gd --enable-gd-native-ttf ${php5_with_openssl} \
+      --with-mhash --enable-pcntl --enable-sockets --with-xmlrpc --enable-ftp --with-xsl --enable-intl \
+      --with-gettext --enable-zip --enable-soap --disable-debug ${php_modules_options} || php56_build_ok=0
+    fi
   fi
-  make EXTRA_CFLAGS="${compat_cflags}" ZEND_EXTRA_LIBS='-liconv' -j ${THREAD}
-  make install
+  if [ "${php56_build_ok}" -eq 1 ]; then
+    PHP56_Make EXTRA_CFLAGS="${compat_cflags}" ZEND_EXTRA_LIBS='-liconv' -j "${THREAD}" || php56_build_ok=0
+  fi
+  if [ "${php56_build_ok}" -eq 1 ]; then
+    PHP56_Make install || php56_build_ok=0
+  fi
 
-  if [ -e "${php_install_dir}/bin/phpize" ]; then
+  if [ "${php56_build_ok}" -eq 1 ] && [ -e "${php_install_dir}/bin/phpize" ]; then
     [ ! -e "${php_install_dir}/etc/php.d" ] && mkdir -p ${php_install_dir}/etc/php.d
     echo "${CSUCCESS}PHP installed successfully! ${CEND}"
   else
     rm -rf ${php_install_dir}
     echo "${CFAILURE}PHP install failed, Please Contact the author! ${CEND}"
-    kill -9 $$; exit 1;
+    popd > /dev/null 2>&1 || true
+    popd > /dev/null 2>&1 || true
+    return 1
   fi
 
   [ -z "`grep ^'export PATH=' /etc/profile`" ] && echo "export PATH=${php_install_dir}/bin:\$PATH" >> /etc/profile

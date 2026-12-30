@@ -10,14 +10,6 @@
 checkDownload() {
   [ ! -d "${oneinstack_dir}/src" ] && mkdir -p ${oneinstack_dir}/src
   pushd ${oneinstack_dir}/src > /dev/null
-  # icu
-  if [[ "${php_option}" =~ ^[1-8]$ ]] || [[ "${mphp_ver}" =~ ^5[3-6]$|^7[0-3]$ ]] || [ "${Ubuntu_ver}" == "20" ]; then
-    if ! command -v icu-config >/dev/null 2>&1 || icu-config --version | grep '^3.' || [ "${Ubuntu_ver}" == "20" ]; then
-      echo "Download icu..."
-      src_url=${mirror_link}/oneinstack/src/icu4c-${icu4c_ver}-src.tgz && Download_src
-    fi
-  fi
-
   # General system utils
   if [ "${with_old_openssl_flag}" == 'y' ]; then
     echo "Download openSSL..."
@@ -41,7 +33,7 @@ checkDownload() {
   fi
 
   # jemalloc
-  if [[ ${nginx_option} =~ ^[1-3]$ ]] || [[ "${db_option}" =~ ^[0-9]$|^1[0-2]$|^1[5-6]$ ]]; then
+  if [[ ${nginx_option} =~ ^[1-3]$ ]] || [[ "${db_option}" =~ ^[0-9]$|^1[0-2]$|^1[5-7]$ ]]; then
     echo "Download jemalloc..."
     src_url=https://github.com/jemalloc/jemalloc/releases/download/${jemalloc_ver}/jemalloc-${jemalloc_ver}.tar.bz2 && Download_src
   fi
@@ -125,7 +117,7 @@ checkDownload() {
     src_url=https://archive.apache.org/dist/apr/apr-${apr_ver}.tar.gz && Download_src
   fi
 
-  if [[ "${db_option}" =~ ^[0-9]$|^1[0-6]$ ]]; then
+  if [[ "${db_option}" =~ ^[0-9]$|^1[0-9]$|^2[0-2]$ ]]; then
     if [[ "${db_option}" =~ ^[0,1,2,9]$|^10$|^16$ ]] && [ "${dbinstallmethod}" == "2" ]; then
       [[ "${db_option}" =~ ^0$ ]] && boost_ver=${boost_mysql84_ver}
       [[ "${db_option}" =~ ^1$ ]] && boost_ver=${boost_mysql80_ver}
@@ -142,8 +134,8 @@ checkDownload() {
         # Percona 8.4 LTS
         if [ "${dbinstallmethod}" == '1' ]; then
           echo "Download Percona 8.4 binary package..."
-          FILE_NAME=Percona-Server-${percona84_ver}-Linux.x86_64.glibc2.28-minimal.tar.gz
-          if [ "${OUTIP_STATE}"x == "China"x ]; then
+          FILE_NAME=Percona-Server-${percona84_ver}-Linux.x86_64.glibc${percona84_glibc:-2.28}-minimal.tar.gz
+          if [ "${OUTIP_STATE}"x == "China"x ] && [ "${percona84_glibc:-2.28}" == "2.28" ]; then
             DOWN_ADDR_PERCONA=${mirror_link}/oneinstack/src
           else
             DOWN_ADDR_PERCONA=https://downloads.percona.com/downloads/Percona-Server-8.4/Percona-Server-${percona84_ver}/binary/tarball
@@ -159,15 +151,34 @@ checkDownload() {
         fi
         # start download
         src_url=${DOWN_ADDR_PERCONA}/${FILE_NAME} && Download_src
-        src_url=${mirror_link}/oneinstack/src/${FILE_NAME}.md5sum && Download_src
+        # Percona official downloads publish .sha256sum files (not .md5sum),
+        # while the OneinStack mirror hosts .md5sum files for legacy/source tarballs.
+        if [[ "${DOWN_ADDR_PERCONA}" == *"downloads.percona.com"* ]]; then
+          CHECKSUM_CMD=sha256sum
+          CHECKSUM_FILE=${FILE_NAME}.sha256sum
+          CHECKSUM_REGEX='^[0-9a-fA-F]{64}$'
+        else
+          CHECKSUM_CMD=md5sum
+          CHECKSUM_FILE=${FILE_NAME}.md5sum
+          CHECKSUM_REGEX='^[0-9a-fA-F]{32}$'
+        fi
+        src_url=${DOWN_ADDR_PERCONA}/${CHECKSUM_FILE} && Download_src
         # verifying download
-        PERCONA_TAR_MD5=$(awk '{print $1}' ${FILE_NAME}.md5sum)
-        [ -z "${PERCONA_TAR_MD5}" ] && PERCONA_TAR_MD5=$(curl -s ${mirror_link}/oneinstack/src/${FILE_NAME}.md5sum | grep ${FILE_NAME} | awk '{print $1}')
+        PERCONA_TAR_CHECKSUM=$(awk -v f="${FILE_NAME}" '$2 == f || $2 == "*" f {found=$1; exit} NR == 1 {first=$1} END {print (found ? found : first)}' "${CHECKSUM_FILE}" 2>/dev/null | tr 'A-F' 'a-f')
+        [[ "${PERCONA_TAR_CHECKSUM}" =~ ${CHECKSUM_REGEX} ]] || PERCONA_TAR_CHECKSUM=""
+        if [ -z "${PERCONA_TAR_CHECKSUM}" ]; then
+          PERCONA_TAR_CHECKSUM=$(curl -fsSL "${DOWN_ADDR_PERCONA}/${CHECKSUM_FILE}" 2>/dev/null | awk -v f="${FILE_NAME}" '$2 == f || $2 == "*" f {found=$1; exit} NR == 1 {first=$1} END {print (found ? found : first)}' | tr 'A-F' 'a-f')
+          [[ "${PERCONA_TAR_CHECKSUM}" =~ ${CHECKSUM_REGEX} ]] || PERCONA_TAR_CHECKSUM=""
+        fi
+        if [ "${md5sum_flag}" == 'y' ] && [ -z "${PERCONA_TAR_CHECKSUM}" ]; then
+          echo "${CFAILURE}${FILE_NAME} checksum verification failed, Please contact the author! ${CEND}"
+          kill -9 $$; exit 1;
+        fi
         tryDlCount=0
-        while [ "${md5sum_flag}" == 'y' ] && [ "$(md5sum ${FILE_NAME} | awk '{print $1}')" != "${PERCONA_TAR_MD5}" ]; do
-          wget -c --no-check-certificate ${DOWN_ADDR_PERCONA}/${FILE_NAME}; sleep 1
+        while [ "${md5sum_flag}" == 'y' ] && [ "$("${CHECKSUM_CMD}" "${FILE_NAME}" | awk '{print $1}' | tr 'A-F' 'a-f')" != "${PERCONA_TAR_CHECKSUM}" ]; do
+          wget -c --no-check-certificate "${DOWN_ADDR_PERCONA}/${FILE_NAME}"; sleep 1
           let "tryDlCount++"
-          [ "$(md5sum ${FILE_NAME} | awk '{print $1}')" == "${PERCONA_TAR_MD5}" -o "${tryDlCount}" == '6' ] && break || continue
+          [ "$("${CHECKSUM_CMD}" "${FILE_NAME}" | awk '{print $1}' | tr 'A-F' 'a-f')" == "${PERCONA_TAR_CHECKSUM}" -o "${tryDlCount}" == '6' ] && break || continue
         done
         if [ "${tryDlCount}" == '6' ]; then
           echo "${CFAILURE}${FILE_NAME} download failed, Please contact the author! ${CEND}"
@@ -177,13 +188,27 @@ checkDownload() {
       15)
         DOWN_ADDR_MYSQL=${mirror_link}/oneinstack/src
         DOWN_ADDR_MYSQL_BK=https://cdn.mysql.com/Downloads/MySQL-9.7
-        FILE_NAME=mysql-${mysql97_ver}-linux-glibc2.28-x86_64.tar.xz
+        mysql97_arch=$(MySQL97_Arch) || {
+          echo "${CFAILURE}MySQL 9.7 requires x86_64 or aarch64 architecture.${CEND}"
+          return 1
+        }
+        FILE_NAME=mysql-${mysql97_ver}-linux-glibc2.28-${mysql97_arch}.tar.xz
         echo "Download MySQL 9.7 LTS binary package..."
-        src_url=${DOWN_ADDR_MYSQL}/${FILE_NAME} && Download_src
-        src_url=${DOWN_ADDR_MYSQL}/${FILE_NAME}.md5 && Download_src
+        if [ "${DOWN_ADDR_MYSQL}" != "https://cdn.oneinstack.com/oneinstack/src" ]; then
+          src_url=${DOWN_ADDR_MYSQL}/${FILE_NAME} && Download_src no_kill
+        fi
+        src_url=${DOWN_ADDR_MYSQL_BK}/${FILE_NAME} && Download_src
+        src_url=${DOWN_ADDR_MYSQL}/${FILE_NAME}.md5 && Download_src no_kill
 
-        MYSQL_TAR_MD5=$(awk '{print $1}' ${FILE_NAME}.md5 2>/dev/null)
-        [ -z "${MYSQL_TAR_MD5}" ] && MYSQL_TAR_MD5="${mysql97_md5}"
+        MYSQL_TAR_MD5=$(awk '{print $1}' "${FILE_NAME}.md5" 2>/dev/null)
+        [[ "${MYSQL_TAR_MD5}" =~ ^[0-9a-fA-F]{32}$ ]] || MYSQL_TAR_MD5=""
+        if [ -z "${MYSQL_TAR_MD5}" ]; then
+          if [ "${mysql97_arch}" == 'aarch64' ]; then
+            MYSQL_TAR_MD5="${mysql97_aarch64_md5}"
+          else
+            MYSQL_TAR_MD5="${mysql97_md5}"
+          fi
+        fi
         if [ -n "${MYSQL_TAR_MD5}" ] && [ "$(md5sum "${FILE_NAME}" | awk '{print $1}')" != "${MYSQL_TAR_MD5}" ]; then
           rm -f "${FILE_NAME}"
           wget --limit-rate=100M --tries=3 -c "${DOWN_ADDR_MYSQL_BK}/${FILE_NAME}"
@@ -196,11 +221,11 @@ checkDownload() {
       0)
         # MySQL 8.4
         if [ "${OUTIP_STATE}"x == "China"x ]; then
-          DOWN_ADDR_MYSQL=https://mirrors.oneinstack.com/oneinstack/src
-          DOWN_ADDR_MYSQL_BK=https://mirrors.oneinstack.com/oneinstack/src
+          DOWN_ADDR_MYSQL=https://cdn.oneinstack.com/oneinstack/src
+          DOWN_ADDR_MYSQL_BK=https://cdn.oneinstack.com/oneinstack/src
         else
-          DOWN_ADDR_MYSQL=https://mirrors.oneinstack.com/oneinstack/src
-          DOWN_ADDR_MYSQL_BK=https://mirrors.oneinstack.com/oneinstack/src
+          DOWN_ADDR_MYSQL=https://cdn.oneinstack.com/oneinstack/src
+          DOWN_ADDR_MYSQL_BK=https://cdn.oneinstack.com/oneinstack/src
         fi
 
         if [ "${dbinstallmethod}" == '1' ]; then
@@ -230,11 +255,11 @@ checkDownload() {
       1)
         # MySQL 8.0
         if [ "${OUTIP_STATE}"x == "China"x ]; then
-          DOWN_ADDR_MYSQL=https://mirrors.oneinstack.com/oneinstack/src
-          DOWN_ADDR_MYSQL_BK=https://mirrors.oneinstack.com/oneinstack/src
+          DOWN_ADDR_MYSQL=https://cdn.oneinstack.com/oneinstack/src
+          DOWN_ADDR_MYSQL_BK=https://cdn.oneinstack.com/oneinstack/src
         else
-          DOWN_ADDR_MYSQL=https://mirrors.oneinstack.com/oneinstack/src
-          DOWN_ADDR_MYSQL_BK=https://mirrors.oneinstack.com/oneinstack/src
+          DOWN_ADDR_MYSQL=https://cdn.oneinstack.com/oneinstack/src
+          DOWN_ADDR_MYSQL_BK=https://cdn.oneinstack.com/oneinstack/src
         fi
 
         if [ "${dbinstallmethod}" == '1' ]; then
@@ -285,6 +310,7 @@ checkDownload() {
         elif [ "${dbinstallmethod}" == '2' ]; then
           echo "Download MySQL 5.7 source package..."
           FILE_NAME=mysql-${mysql57_ver}.tar.gz
+          src_url=${mirror_link}/oneinstack/src/mysql-5.7-cmake4.patch && Download_src
         fi
         # start download
         src_url=${DOWN_ADDR_MYSQL}/${FILE_NAME} && Download_src
@@ -374,13 +400,16 @@ checkDownload() {
           kill -9 $$; exit 1;
         fi
         ;;
-      [5-8])
+      [5-8]|17)
 	case "${db_option}" in
           5)
             mariadb_ver=${mariadb1011_ver}
 	    ;;
           6)
             mariadb_ver=${mariadb118_ver}
+	    ;;
+          17)
+            mariadb_ver=${mariadb123_ver}
 	    ;;
           7)
             mariadb_ver=${mariadb114_ver}
@@ -390,10 +419,6 @@ checkDownload() {
 	    ;;
         esac
 
-        if [[ "${db_option}" =~ ^[6-7]$ ]] && [ "${dbinstallmethod}" == '1' ] && [ "${mysql_glibc}" != '2.28' ]; then
-          echo "${CFAILURE}MariaDB ${mariadb_ver} binary package requires glibc 2.28+ (current: ${glibc_ver:-unknown}). Please choose MariaDB-10.11 or install from source (--dbinstallmethod 2). ${CEND}"
-          kill -9 $$; exit 1;
-        fi
         if [ "${dbinstallmethod}" == '1' ]; then
           FILE_NAME=mariadb-${mariadb_ver}-linux-systemd-x86_64.tar.gz
 	  FILE_TYPE=bintar-linux-systemd-x86_64
@@ -551,7 +576,15 @@ checkDownload() {
           kill -9 $$; exit 1;
         fi
         ;;
-      13)
+      13|18|19|20|21|22)
+        case "${db_option}" in
+          13) pgsql_ver=${pgsql18_ver:-${pgsql_ver}} ;;
+          18) pgsql_ver=${pgsql17_ver} ;;
+          19) pgsql_ver=${pgsql16_ver} ;;
+          20) pgsql_ver=${pgsql15_ver} ;;
+          21) pgsql_ver=${pgsql14_ver} ;;
+          22) pgsql_ver=${pgsql19_ver} ;;
+        esac
         FILE_NAME=postgresql-${pgsql_ver}.tar.gz
         DOWN_ADDR_PGSQL=${mirror_link}/oneinstack/src
         if [ "${OUTIP_STATE}"x == "China"x ]; then
@@ -582,10 +615,6 @@ checkDownload() {
       14)
         # MongoDB
         echo "Download MongoDB binary package..."
-        if [ -z "${mongodb_pkg}" ]; then
-          echo "${CFAILURE}MongoDB ${mongodb_ver} does not provide a binary package for this OS (supported: RHEL/Rocky/Alma 8+, Debian 12+, Ubuntu 20.04+) ${CEND}"
-          kill -9 $$; exit 1;
-        fi
         FILE_NAME=${mongodb_pkg}.tgz
         if [ "${OUTIP_STATE}"x == "China"x ]; then
           DOWN_ADDR_MongoDB=${mirror_link}/oneinstack/src
@@ -613,78 +642,36 @@ checkDownload() {
   fi
 
   # PHP
-  if [[ "${php_option}" =~ ^[1-9]$|^1[0-5]$ ]] || [[ "${mphp_ver}" =~ ^5[3-6]$|^7[0-4]$|^8[0-5]$ ]]; then
-    echo "PHP common..."
-    src_url=${mirror_link}/oneinstack/src/libiconv-${libiconv_ver}.tar.gz && Download_src
-    src_url=${mirror_link}/oneinstack/src/curl-${curl_ver}.tar.gz && Download_src
-    src_url=${mirror_link}/oneinstack/src/mhash-${mhash_ver}.tar.gz && Download_src
-    src_url=${mirror_link}/oneinstack/src/libmcrypt-${libmcrypt_ver}.tar.gz && Download_src
-    src_url=${mirror_link}/oneinstack/src/mcrypt-${mcrypt_ver}.tar.gz && Download_src
-    src_url=${mirror_link}/oneinstack/src/freetype-${freetype_ver}.tar.gz && Download_src
+  type PHP_Pkg_Eligible >/dev/null 2>&1 || . "${oneinstack_dir}/include/php_dnf.sh"
+  _primary_php_code=""
+  _need_php_common_src=0
+  _need_primary_php_src=0
+  _need_mphp_src=0
+  if [[ "${php_option}" =~ ^[1-9]$|^1[0-6]$ ]]; then
+    _primary_php_code=$(PHP_Option_To_Code "${php_option}")
+    if PHP_Pkg_Eligible "${_primary_php_code}"; then
+      echo "${CMSG}Package manager (DNF/APT) detected for PHP ${_primary_php_code}; skipping upfront PHP source download (will download automatically if fallback to source is needed).${CEND}"
+    else
+      _need_php_common_src=1
+      _need_primary_php_src=1
+    fi
   fi
-
-  if [ "${php_option}" == '1' ] || [ "${mphp_ver}" == '53' ]; then
-    src_url=${mirror_link}/oneinstack/src/debian_patches_disable_SSLv2_for_openssl_1_0_0.patch && Download_src
-    src_url=${mirror_link}/oneinstack/src/php5.3patch && Download_src
-    src_url=https://www.php.net/distributions/php-${php53_ver}.tar.gz && Download_src
-    src_url=${mirror_link}/oneinstack/src/fpm-race-condition.patch && Download_src
-  elif [ "${php_option}" == '2' ] || [ "${mphp_ver}" == '54' ]; then
-    src_url=https://www.php.net/distributions/php-${php54_ver}.tar.gz && Download_src
-    src_url=${mirror_link}/oneinstack/src/fpm-race-condition.patch && Download_src
-  elif [ "${php_option}" == '3' ] || [ "${mphp_ver}" == '55' ]; then
-    src_url=https://www.php.net/distributions/php-${php55_ver}.tar.gz && Download_src
-    src_url=${mirror_link}/oneinstack/src/fpm-race-condition.patch && Download_src
-  elif [ "${php_option}" == '4' ] || [ "${mphp_ver}" == '56' ]; then
-    src_url=https://www.php.net/distributions/php-${php56_ver}.tar.gz && Download_src
-  elif [ "${php_option}" == '5' ] || [ "${mphp_ver}" == '70' ]; then
-    src_url=https://www.php.net/distributions/php-${php70_ver}.tar.gz && Download_src
-  elif [ "${php_option}" == '6' ] || [ "${mphp_ver}" == '71' ]; then
-    src_url=https://www.php.net/distributions/php-${php71_ver}.tar.gz && Download_src
-  elif [ "${php_option}" == '7' ] || [ "${mphp_ver}" == '72' ]; then
-    src_url=${mirror_link}/oneinstack/src/php-${php72_ver}.tar.gz && Download_src
-    src_url=${mirror_link}/oneinstack/src/argon2-${argon2_ver}.tar.gz && Download_src
-    src_url=${mirror_link}/oneinstack/src/libsodium-${libsodium_ver}.tar.gz && Download_src
-  elif [ "${php_option}" == '8' ] || [ "${mphp_ver}" == '73' ]; then
-    src_url=${mirror_link}/oneinstack/src/php-${php73_ver}.tar.gz && Download_src
-    src_url=${mirror_link}/oneinstack/src/argon2-${argon2_ver}.tar.gz && Download_src
-    src_url=${mirror_link}/oneinstack/src/libsodium-${libsodium_ver}.tar.gz && Download_src
-  elif [ "${php_option}" == '9' ] || [ "${mphp_ver}" == '74' ]; then
-    src_url=${mirror_link}/oneinstack/src/php-${php74_ver}.tar.gz && Download_src
-    src_url=${mirror_link}/oneinstack/src/php-7.4-CVE-2026-109618-109619.patch && Download_src
-    src_url=${mirror_link}/oneinstack/src/argon2-${argon2_ver}.tar.gz && Download_src
-    src_url=${mirror_link}/oneinstack/src/libsodium-${libsodium_ver}.tar.gz && Download_src
-    src_url=${mirror_link}/oneinstack/src/libzip-${libzip_ver}.tar.gz && Download_src
-  elif [ "${php_option}" == '10' ] || [ "${mphp_ver}" == '80' ]; then
-    src_url=${mirror_link}/oneinstack/src/php-${php80_ver}.tar.gz && Download_src
-    src_url=${mirror_link}/oneinstack/src/argon2-${argon2_ver}.tar.gz && Download_src
-    src_url=${mirror_link}/oneinstack/src/libsodium-${libsodium_ver}.tar.gz && Download_src
-    src_url=${mirror_link}/oneinstack/src/libzip-${libzip_ver}.tar.gz && Download_src
-  elif [ "${php_option}" == '11' ] || [ "${mphp_ver}" == '81' ]; then
-    src_url=${mirror_link}/oneinstack/src/php-${php81_ver}.tar.gz && Download_src
-    src_url=${mirror_link}/oneinstack/src/php-8.1-CVE-2026-109618-109619.patch && Download_src
-    src_url=${mirror_link}/oneinstack/src/argon2-${argon2_ver}.tar.gz && Download_src
-    src_url=${mirror_link}/oneinstack/src/libsodium-${libsodium_ver}.tar.gz && Download_src
-    src_url=${mirror_link}/oneinstack/src/libzip-${libzip_ver}.tar.gz && Download_src
-  elif [ "${php_option}" == '12' ] || [ "${mphp_ver}" == '82' ]; then
-    src_url=${mirror_link}/oneinstack/src/php-${php82_ver}.tar.gz && Download_src
-    src_url=${mirror_link}/oneinstack/src/argon2-${argon2_ver}.tar.gz && Download_src
-    src_url=${mirror_link}/oneinstack/src/libsodium-${libsodium_up_ver}.tar.gz && Download_src
-    src_url=${mirror_link}/oneinstack/src/libzip-${libzip_ver}.tar.gz && Download_src
-  elif [ "${php_option}" == '13' ] || [ "${mphp_ver}" == '83' ]; then
-    src_url=${mirror_link}/oneinstack/src/php-${php83_ver}.tar.gz && Download_src
-    src_url=${mirror_link}/oneinstack/src/argon2-${argon2_ver}.tar.gz && Download_src
-    src_url=${mirror_link}/oneinstack/src/libsodium-${libsodium_up_ver}.tar.gz && Download_src
-    src_url=${mirror_link}/oneinstack/src/libzip-${libzip_ver}.tar.gz && Download_src
-  elif [ "${php_option}" == '14' ] || [ "${mphp_ver}" == '84' ]; then
-    src_url=${mirror_link}/oneinstack/src/php-${php84_ver}.tar.gz && Download_src
-    src_url=${mirror_link}/oneinstack/src/argon2-${argon2_ver}.tar.gz && Download_src
-    src_url=${mirror_link}/oneinstack/src/libsodium-${libsodium_up_ver}.tar.gz && Download_src
-    src_url=${mirror_link}/oneinstack/src/libzip-${libzip_ver}.tar.gz && Download_src
-  elif [ "${php_option}" == '15' ] || [ "${mphp_ver}" == '85' ]; then
-    src_url=${mirror_link}/oneinstack/src/php-${php85_ver}.tar.gz && Download_src
-    src_url=${mirror_link}/oneinstack/src/argon2-${argon2_ver}.tar.gz && Download_src
-    src_url=${mirror_link}/oneinstack/src/libsodium-${libsodium_up_ver}.tar.gz && Download_src
-    src_url=${mirror_link}/oneinstack/src/libzip-${libzip_ver}.tar.gz && Download_src
+  if [[ "${mphp_ver}" =~ ^5[3-6]$|^7[0-4]$|^8[0-6]$ ]]; then
+    if PHP_Pkg_Eligible "${mphp_ver}"; then
+      echo "${CMSG}Package manager (DNF/APT) detected for MPHP ${mphp_ver}; skipping upfront PHP source download (will download automatically if fallback to source is needed).${CEND}"
+    else
+      _need_php_common_src=1
+      _need_mphp_src=1
+    fi
+  fi
+  if [ "${_need_php_common_src}" -eq 1 ]; then
+    Download_PHP_Common_Src
+  fi
+  if [ "${_need_primary_php_src}" -eq 1 ]; then
+    Download_PHP_Version_Src "${_primary_php_code}"
+  fi
+  if [ "${_need_mphp_src}" -eq 1 ] && [ "${mphp_ver}" != "${_primary_php_code}" ]; then
+    Download_PHP_Version_Src "${mphp_ver}"
   fi
 
   # PHP OPCache
@@ -764,7 +751,7 @@ checkDownload() {
     echo "Download imagick..."
     if [[ "${php_option}" =~ ^1$ ]] || [[ "${mphp_ver}" =~ ^53$ ]]; then
       src_url=https://pecl.php.net/get/imagick-${imagick_oldver}.tgz && Download_src
-    elif [[ "${php_option}" =~ ^15$ ]] || [[ "${mphp_ver}" =~ ^85$ ]]; then
+    elif [[ "${php_option}" =~ ^1[5-6]$ ]] || [[ "${mphp_ver}" =~ ^8[5-6]$ ]]; then
       src_url=https://pecl.php.net/get/imagick-${imagick_php85_ver}.tgz && Download_src
     else
       src_url=https://pecl.php.net/get/imagick-${imagick_ver}.tgz && Download_src
@@ -801,11 +788,11 @@ checkDownload() {
     if [[ "${php_option}" =~ ^[1-4]$ ]] || [[ "${mphp_ver}" =~ ^5[3-6]$ ]]; then
       echo "Download pecl_redis for php 5.x..."
       src_url=https://pecl.php.net/get/redis-4.3.0.tgz && Download_src
-    elif [[ "${php_option}" =~ ^[5-6]$ ]] || [[ "${mphp_ver}" =~ ^7[0-1]$ ]]; then
-      echo "Download pecl_redis for php 7.0~7.1..."
+    elif [[ "${php_option}" =~ ^[5-8]$ ]] || [[ "${mphp_ver}" =~ ^7[0-3]$ ]]; then
+      echo "Download pecl_redis for php 7.0~7.3..."
       src_url=https://pecl.php.net/get/redis-5.3.7.tgz && Download_src
     else
-      echo "Download pecl_redis for php 7.2+..."
+      echo "Download pecl_redis for php 7.4+..."
       src_url=https://pecl.php.net/get/redis-${pecl_redis_ver}.tgz && Download_src
     fi
   fi
@@ -907,6 +894,17 @@ checkDownload() {
   # nodejs
   if [ "${nodejs_flag}" == 'y' ]; then
     echo "Download Nodejs..."
+    case "${nodejs_option}" in
+      3|16)
+        nodejs_ver=${nodejs_oldver}
+        ;;
+      2|24)
+        nodejs_ver=${nodejs24_ver}
+        ;;
+      1|26|"")
+        nodejs_ver=${nodejs26_ver:-${nodejs_ver}}
+        ;;
+    esac
     glibc_ver=$(ldd --version 2>&1 | head -n1 | grep -oE '[0-9]+\.[0-9]+$')
     [ -n "${glibc_ver}" ] && [ "$(printf '%s\n' 2.28 "${glibc_ver}" | sort -V | head -n1)" != "2.28" ] && nodejs_ver=${nodejs_oldver}
     [ "${OUTIP_STATE}"x == "China"x ] && DOWN_ADDR_NODE=https://mirrors.tuna.tsinghua.edu.cn/nodejs-release || DOWN_ADDR_NODE=https://nodejs.org/dist

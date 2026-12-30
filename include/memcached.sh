@@ -52,6 +52,11 @@ Install_pecl_memcache() {
       #git clone https://github.com/websupport-sk/pecl-memcache.git
       tar xzf memcache-${pecl_memcache_ver}.tgz
       pushd memcache-${pecl_memcache_ver} > /dev/null
+      # PHP 8.5 removed the compatibility headers under ext/standard.
+      sed -i \
+        -e 's@ext/standard/php_smart_string_public.h@Zend/zend_smart_string.h@g' \
+        -e 's@ext/standard/php_smart_string.h@Zend/zend_smart_string.h@g' \
+        src/*.c src/*.h
     fi
     ${php_install_dir}/bin/phpize
     ./configure --with-php-config=${php_install_dir}/bin/php-config
@@ -80,7 +85,7 @@ Install_pecl_memcached() {
       tar xzf libmemcached-${libmemcached_ver}.tar.gz
       pushd libmemcached-${libmemcached_ver} > /dev/null
       mkdir -p build && pushd build > /dev/null
-      $CMAKE -DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_INSTALL_LIBDIR=lib -DENABLE_SASL=ON ..
+      $CMAKE -DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_C_FLAGS=-std=gnu99 -DENABLE_SASL=ON ..
       make -j ${THREAD} && make install
       popd > /dev/null
       popd > /dev/null

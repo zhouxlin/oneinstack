@@ -34,7 +34,7 @@ Show_Help() {
   --help, -h                  Show this help message
   --quiet, -q                 quiet operation
   --list, -l                  List Virtualhost
-  --mphp_ver [53~85]          Use another PHP version (PATH: /usr/local/php${mphp_ver})
+  --mphp_ver [53~86]          Use another PHP version (PATH: /usr/local/php${mphp_ver})
   --mphp_name [name]          Instance suffix used with --mphp_ver, e.g. b (PATH: /usr/local/php${mphp_ver}b)
   --proxy                     Use proxy
   --add                       Add Virtualhost
@@ -64,7 +64,7 @@ while :; do
       ;;
     --mphp_ver)
       mphp_ver=$2; mphp_flag=y; shift 2
-      [[ ! "${mphp_ver}" =~ ^5[3-6]$|^7[0-4]$|^8[0-5]$ ]] && { echo "${CWARNING}mphp_ver input error! Please only input number 53~85${CEND}"; unset mphp_ver mphp_flag; }
+      [[ ! "${mphp_ver}" =~ ^5[3-6]$|^7[0-4]$|^8[0-6]$ ]] && { echo "${CWARNING}mphp_ver input error! Please only input number 53~86${CEND}"; unset mphp_ver mphp_flag; }
       ;;
     --mphp_name)
       mphp_name=$2; shift 2
@@ -437,7 +437,7 @@ What Are You Doing?
         inst=${sock##*/php}
         inst=${inst%-cgi.sock}
         case "${inst}" in
-          ''|53|54|55|56|70|71|72|73|74|80|81|82|83|84|85) continue ;;
+          ''|53|54|55|56|70|71|72|73|74|80|81|82|83|84|85|86) continue ;;
         esac
         extra_php_insts+=("${inst}")
       done
@@ -459,15 +459,16 @@ What Are You Doing?
         [ -e "/dev/shm/php83-cgi.sock" ] && echo -e "\t${CMSG}13${CEND}. PHP 8.3"
         [ -e "/dev/shm/php84-cgi.sock" ] && echo -e "\t${CMSG}14${CEND}. PHP 8.4"
         [ -e "/dev/shm/php85-cgi.sock" ] && echo -e "\t${CMSG}15${CEND}. PHP 8.5"
-        i=16
+        [ -e "/dev/shm/php86-cgi.sock" ] && echo -e "\t${CMSG}16${CEND}. PHP 8.6"
+        i=17
         for inst in "${extra_php_insts[@]}"; do
           echo -e "\t${CMSG}${i}${CEND}. PHP instance ${inst}"
           i=$((i+1))
         done
         read -e -p "Please input a number:(Default 0 press Enter) " php_option
         php_option=${php_option:-0}
-        if [[ ! ${php_option} =~ ^[0-9]+$ ]] || [ ${php_option} -gt $((15 + ${#extra_php_insts[@]})) ]; then
-          echo "${CWARNING}input error! Please only input number 0~$((15 + ${#extra_php_insts[@]}))${CEND}"
+        if [[ ! ${php_option} =~ ^[0-9]+$ ]] || [ ${php_option} -gt $((16 + ${#extra_php_insts[@]})) ]; then
+          echo "${CWARNING}input error! Please only input number 0~$((16 + ${#extra_php_insts[@]}))${CEND}"
         else
           break
         fi
@@ -488,8 +489,9 @@ What Are You Doing?
     [ "${php_option}" == '13' ] && mphp_ver=83
     [ "${php_option}" == '14' ] && mphp_ver=84
     [ "${php_option}" == '15' ] && mphp_ver=85
-    if [ -n "${php_option}" ] && [ "${php_option}" -gt 15 ]; then
-      mphp_ver=${extra_php_insts[$((php_option-16))]}
+    [ "${php_option}" == '16' ] && mphp_ver=86
+    if [ -n "${php_option}" ] && [ "${php_option}" -gt 16 ]; then
+      mphp_ver=${extra_php_insts[$((php_option-17))]}
     fi
     [ ! -e "/dev/shm/php${mphp_ver}-cgi.sock" ] && unset mphp_ver
   fi

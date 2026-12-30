@@ -18,7 +18,7 @@ installDepsDebian() {
     dpkg -l | grep ^rc | awk '{print $2}' | xargs dpkg -P
   fi
 
-  if [[ "${db_option}" =~ ^[0-9]$|^1[0-2]$|^1[5-6]$ ]]; then
+  if [[ "${db_option}" =~ ^[0-9]$|^1[0-2]$|^1[5-7]$ ]]; then
     pkgList="mysql-client mysql-server mysql-common libsodium-dev mysql-server-core-5.5 mysql-client-5.5 mariadb-client mariadb-server mariadb-common"
     for Package in ${pkgList};do
       apt-get -y purge ${Package}
@@ -62,8 +62,8 @@ installDepsDebian() {
 # Every step is guarded, so it is safe to run on every install.sh invocation.
 fixDebianCompatLibs() {
   if [ ${Debian_ver} -ge 13 >/dev/null 2>&1 ] || [ ${Ubuntu_ver} -ge 24 >/dev/null 2>&1 ]; then
-    for Package in libncurses6 libtinfo6 libncurses-dev libaio1t64 libaio-dev; do
-      dpkg -s ${Package} > /dev/null 2>&1 || apt-get --no-install-recommends -y install ${Package}
+    for Package in libncurses6 libtinfo6 libncurses-dev libaio1t64 libaio-dev libnuma1 xz-utils; do
+      dpkg -s ${Package} > /dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get --no-install-recommends -y install ${Package}
     done
   fi
   Deb_Multiarch=$(dpkg-architecture -qDEB_HOST_MULTIARCH 2>/dev/null || echo "$(uname -m)-linux-gnu")
@@ -118,8 +118,10 @@ installDepsRHEL() {
       epel_switch=1
     fi
     if [ ${epel_switch} -eq 1 ]; then
+      # EPEL 7-11 uses download.fedoraproject.org; newer epel-release uses download.example.
+      # Activate either commented baseurl before disabling the metalink.
       sed -e 's|^metalink=|#metalink=|g' \
-          -e 's|^#baseurl=https://download.example/pub/epel/|baseurl=https://mirrors.aliyun.com/epel/|g' \
+          -e 's|^#baseurl=https\?://[^/]*/pub/epel/|baseurl=https://mirrors.aliyun.com/epel/|g' \
           -i /etc/yum.repos.d/epel*.repo 2>/dev/null
     fi
   fi
@@ -127,6 +129,26 @@ installDepsRHEL() {
   echo "${CMSG}Installing dependencies packages...${CEND}"
   # Install needed packages
   pkgList="tar perl perl-core perl-IPC-Cmd perl-FindBin deltarpm libsodium libsodium-devel drpm gcc gcc-c++ make cmake autoconf libjpeg libjpeg-dev libjpeg-devel libbz2-dev libjpeg-turbo libjpeg-turbo-devel libpng libpng-devel libxml2 libxml2-devel zlib zlib-devel libzip libzip-devel glibc glibc-devel glibc-langpack-en libxcrypt-compat krb5-devel libcurl4-openssl-dev libc-client libc-client-devel glib2 glib2-devel bzip2 bzip2-devel ncurses ncurses-devel ncurses-compat-libs libaio numactl numactl-libs readline-devel curl-devel libcurl-devel e2fsprogs e2fsprogs-devel krb5-devel libidn libidn-devel openssl openssl-devel net-tools libxslt-devel libssl-dev libicu-devel libevent-devel libtool libtool-ltdl bison flex gd-devel vim-enhanced pcre-devel libmcrypt libsqlite3-dev libmcrypt-devel mhash mhash-devel mcrypt zip unzip chrony oniguruma-devel rpcgen sqlite-devel sysstat patch bc expect expat-devel perl-devel oniguruma oniguruma-devel libtirpc-devel nss libnsl rsync rsyslog git lsof lrzsz psmisc wget which util-linux procps-ng diffutils initscripts-service initscripts libselinux-utils kmod libatomic libquadmath-devel tmux chkconfig firewalld"
+  if [ "${Platform}" == 'centos' ] && [ "${RHEL_ver}" == '7' ] && [ "${valkey_flag}" == 'y' ]; then
+    yum -y install centos-release-scl-rh
+    local scl_repo_file=/etc/yum.repos.d/CentOS-SCLo-scl-rh.repo
+    if [ -f "${scl_repo_file}" ]; then
+      local scl_baseurl='https://vault.centos.org/centos/7/sclo/$basearch/rh/'
+      [ "${OUTIP_STATE}"x == "China"x ] && scl_baseurl='https://mirrors.aliyun.com/centos-vault/7.9.2009/sclo/$basearch/rh/'
+      sed -i -e "s|^#baseurl=.*|baseurl=${scl_baseurl}|" \
+        -e 's|^mirrorlist=|#mirrorlist=|' "${scl_repo_file}"
+      pkgList="${pkgList} devtoolset-11-gcc devtoolset-11-gcc-c++"
+    fi
+  fi
+  if [ "${pecl_swoole}" == '1' ] && [ "${RHEL_ver}" == '8' ]; then
+    pkgList="${pkgList} brotli-devel"
+  fi
+  if [ "${pecl_grpc}" == '1' ] && [ "${Platform}" == 'centos' ] && [ "${RHEL_ver}" == '8' ]; then
+    local grpc_gcc_major=$(gcc -dumpversion 2>/dev/null | awk -F. '{print $1}')
+    if [ -n "${grpc_gcc_major}" ] && [ "${grpc_gcc_major}" -lt 10 ]; then
+      pkgList="${pkgList} gcc-toolset-10-gcc gcc-toolset-10-gcc-c++"
+    fi
+  fi
   command -v curl >/dev/null 2>&1 || pkgList="${pkgList} curl"
   if command -v dnf >/dev/null 2>&1; then
     dnf -y --setopt=strict=0 install ${pkgList} || {
@@ -161,7 +183,7 @@ installDepsUbuntu() {
     dpkg -l | grep ^rc | awk '{print $2}' | xargs dpkg -P
   fi
 
-  if [[ "${db_option}" =~ ^[0-9]$|^1[0-2]$|^1[5-6]$ ]]; then
+  if [[ "${db_option}" =~ ^[0-9]$|^1[0-2]$|^1[5-7]$ ]]; then
     pkgList="mysql-client mysql-server mysql-common mysql-server-core-5.5 mysql-client-5.5 mariadb-client mariadb-server mariadb-common"
     for Package in ${pkgList};do
       apt-get -y purge ${Package}
@@ -174,7 +196,10 @@ installDepsUbuntu() {
   apt-get -y autoremove
   apt-get -yf install
   export DEBIAN_FRONTEND=noninteractive
-  [[ "${Ubuntu_ver}" =~ ^22$ ]] && apt-get -y --allow-downgrades install libicu70=70.1-2 libglib2.0-0=2.72.1-1 libxml2-dev
+  if [[ "${Ubuntu_ver}" =~ ^22$ ]]; then
+    # Keep ICU, GLib and libxml2 development packages aligned with Jammy updates.
+    apt-get -y install libicu70 libglib2.0-0 libxml2-dev
+  fi
 
   # critical security updates
   grep security /etc/apt/sources.list > /tmp/security.sources.list
@@ -204,18 +229,6 @@ installDepsUbuntu() {
 installDepsBySrc() {
   [ ! -d "${oneinstack_dir}/src" ] && mkdir -p ${oneinstack_dir}/src
   pushd ${oneinstack_dir}/src > /dev/null
-  if [[ "${php_option}" =~ ^[1-8]$ ]] || [[ "${mphp_ver}" =~ ^5[3-6]$|^7[0-3]$ ]] || [ "${Ubuntu_ver}" == "20" ] || (! command -v icu-config > /dev/null 2>&1 && ! pkg-config --exists icu-uc 2>/dev/null); then
-    if ! command -v icu-config > /dev/null 2>&1 || icu-config --version | grep '^3.' || [ "${Ubuntu_ver}" == "20" ]; then
-      [ ! -e "icu4c-${icu4c_ver}-src.tgz" ] && src_url=${mirror_link}/oneinstack/src/icu4c-${icu4c_ver}-src.tgz && Download_src
-      tar xzf icu4c-${icu4c_ver}-src.tgz
-      pushd icu/source > /dev/null
-      ./configure --prefix=/usr/local
-      make -j ${THREAD} && make install
-      popd > /dev/null
-      rm -rf icu
-    fi
-  fi
-
   if command -v lsof >/dev/null 2>&1; then
     echo 'already initialize' > ~/.oneinstack
   else

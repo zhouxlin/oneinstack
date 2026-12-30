@@ -73,7 +73,7 @@ Install_pecl_redis() {
     if [ "$(${php_install_dir}/bin/php-config --version | awk -F. '{print $1}')" == '5' ]; then
       tar xzf redis-4.3.0.tgz
       pushd redis-4.3.0 > /dev/null
-    elif [[ "$(${php_install_dir}/bin/php-config --version | awk -F. '{print $1$2}')" =~ ^7[0-1]$ ]]; then
+    elif [[ "$(${php_install_dir}/bin/php-config --version | awk -F. '{print $1$2}')" =~ ^7[0-3]$ ]]; then
       tar xzf redis-5.3.7.tgz
       pushd redis-5.3.7 > /dev/null
     else
@@ -84,13 +84,21 @@ Install_pecl_redis() {
     redis_ext_opts=""
     [ -f "${phpExtensionDir}/igbinary.so" ] && redis_ext_opts="${redis_ext_opts} --enable-redis-igbinary"
     [ -f "${phpExtensionDir}/msgpack.so" ] && redis_ext_opts="${redis_ext_opts} --enable-redis-msgpack"
-    [ -f "${phpExtensionDir}/zstd.so" ] && redis_ext_opts="${redis_ext_opts} --enable-redis-zstd"
+    if [ -f "${phpExtensionDir}/zstd.so" ]; then
+      # phpredis zstd support links against the system libzstd (the zstd extension bundles its own copy)
+      if [ ! -e "/usr/include/zstd.h" ]; then
+        [ "${PM}" == 'yum' ] && yum -y install libzstd-devel
+        [ "${PM}" == 'apt-get' ] && apt-get -y install libzstd-dev
+      fi
+      [ -e "/usr/include/zstd.h" ] && redis_ext_opts="${redis_ext_opts} --enable-redis-zstd"
+    fi
     ${php_install_dir}/bin/phpize
     CFLAGS="-std=gnu99 -g -O2" ./configure --with-php-config=${php_install_dir}/bin/php-config ${redis_ext_opts}
     make -j ${THREAD} && make install
     popd > /dev/null
     if [ -f "${phpExtensionDir}/redis.so" ]; then
-      echo 'extension=redis.so' > ${php_install_dir}/etc/php.d/05-redis.ini
+      rm -f "${php_install_dir}/etc/php.d/05-redis.ini"
+      echo 'extension=redis.so' > "${php_install_dir}/etc/php.d/35-redis.ini"
       echo "${CSUCCESS}PHP Redis module installed successfully! ${CEND}"
       rm -rf redis-${pecl_redis_ver} redis-4.3.0 redis-5.3.7
     else
@@ -101,8 +109,8 @@ Install_pecl_redis() {
 }
 
 Uninstall_pecl_redis() {
-  if [ -e "${php_install_dir}/etc/php.d/05-redis.ini" ]; then
-    rm -f ${php_install_dir}/etc/php.d/05-redis.ini
+  if [ -e "${php_install_dir}/etc/php.d/05-redis.ini" ] || [ -e "${php_install_dir}/etc/php.d/35-redis.ini" ]; then
+    rm -f "${php_install_dir}/etc/php.d/05-redis.ini" "${php_install_dir}/etc/php.d/35-redis.ini"
     echo; echo "${CMSG}PHP redis module uninstall completed${CEND}"
   else
     echo; echo "${CWARNING}PHP redis module does not exist! ${CEND}"

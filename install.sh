@@ -26,6 +26,8 @@ pushd ${oneinstack_dir} > /dev/null
 . ./options.conf
 . ./include/color.sh
 . ./include/check_os.sh
+. ./include/php_dnf.sh
+. ./include/php_icu.sh
 . ./include/check_dir.sh
 . ./include/download.sh
 . ./include/get_char.sh
@@ -52,8 +54,10 @@ Show_Help() {
   --apache                    Install Apache server
   --apache_mode_option [1-2]  Apache2.4 mode, 1(default): php-fpm, 2: mod_php
   --apache_mpm_option [1-3]   Apache2.4 MPM, 1(default): event, 2: prefork, 3: worker
-  --php_option [1-15]         Install PHP version
-  --mphp_ver [53~85]          Install another PHP version (PATH: ${php_install_dir}\${mphp_ver})
+  --php_option [1-16]         Install PHP version
+  --php_install_method [auto|dnf|apt|source]
+                              PHP install method (default: auto, prefers DNF/APT with auto-fallback to source)
+  --mphp_ver [53~86]          Install another PHP version (PATH: ${php_install_dir}\${mphp_ver})
   --mphp_name [name]          Instance suffix for --mphp_ver, e.g. 'b' installs a second copy of
                               the same version (PATH: ${php_install_dir}\${mphp_ver}b)
   --mphp_addons               Only install another PHP addons
@@ -62,10 +66,11 @@ Show_Help() {
                               sourceguardian,imagick,gmagick,fileinfo,imap,ldap,calendar,phalcon,
                               yaf,yar,redis,memcached,memcache,mongodb,swoole,xdebug,xlswriter,grpc,
                               igbinary,msgpack,zstd
-  --nodejs                    Install Nodejs
+  --nodejs                    Install Nodejs (default: Node.js 26 LTS)
+  --nodejs_option [1-3|26|24|16] Install Nodejs version (1/26: Node.js 26 LTS, 2/24: Node.js 24 LTS, 3/16: Node.js 16)
   --tomcat_option [1-5]       Install Tomcat version
   --jdk_option [1-4]          Install JDK version (1: JDK8, 2: JDK11, 3: JDK17, 4: JDK21)
-  --db_option [0-16]          Install DB version (15: MySQL 9.7 LTS, 16: Percona 8.4 LTS)
+  --db_option [0-22]          Install DB version (13: PostgreSQL 18, 15: MySQL 9.7 LTS, 16: Percona 8.4 LTS, 17: MariaDB 12.3 LTS, 18-21: PostgreSQL 17-14, 22: PostgreSQL 19)
   --dbinstallmethod [1-2]     DB install method, default: 1 binary install
   --dbrootpwd [password]      DB super password
   --dbclickhousepwd [password] ClickHouse password
@@ -75,14 +80,93 @@ Show_Help() {
   --memcached                 Install Memcached
   --clickhouse                Install ClickHouse
   --phpmyadmin                Install phpMyAdmin
+  --skip-unsupported          Skip selected components unsupported on this OS and continue
   --ssh_port [No.]            SSH port
   --firewall                  Enable firewall
   --md5sum                    Check md5sum
   --reboot                    Restart the server after installation
   "
 }
+skipped_components=""
+php_compatibility_skipped=n
+
+Record_Skipped_Component() {
+  skipped_components="${skipped_components:+${skipped_components}; }$1"
+}
+
+Skip_Unsupported_Component() {
+  local component="$1"
+  local reason="$2"
+  local answer=""
+
+  echo "${CWARNING}${component} cannot be installed with the selected OS/options: ${reason}${CEND}"
+  if [ "${skip_unsupported_flag:-n}" == 'y' ]; then
+    answer=y
+  elif [ -t 0 ]; then
+    read -r -p "Skip ${component}, install it manually later, and continue with the remaining components? [y/N]: " answer
+  else
+    echo "${CWARNING}Non-interactive run: add --skip-unsupported to skip this component and continue.${CEND}"
+    return 1
+  fi
+
+  [[ "${answer}" =~ ^[Yy]$ ]] || {
+    echo "${CWARNING}Installation stopped because ${component} was not skipped.${CEND}"
+    return 1
+  }
+
+  Record_Skipped_Component "${component}"
+  echo "${CMSG}${component} skipped; the remaining selected components will continue installing.${CEND}"
+  return 0
+}
+
+Skip_PHP_Component() {
+  local kind="$1"
+  local php_code="$2"
+  local reason="$3"
+  local php_version="${php_code:0:1}.${php_code:1:1}"
+  local component="PHP ${php_version}"
+
+  [ "${kind}" == 'mphp' ] && component="${component} (MPHP)"
+  Skip_Unsupported_Component "${component}" "${reason}" || return 1
+
+  if [ "${kind}" == 'mphp' ]; then
+    mphp_ver=""
+    mphp_flag=n
+    if [ "${mphp_addons_flag}" == 'y' ]; then
+      Record_Skipped_Component "MPHP add-ons"
+      mphp_addons_flag=n
+    fi
+  else
+    php_option=""
+    php_flag=n
+  fi
+  php_compatibility_skipped=y
+  return 0
+}
+
+Normalize_Skipped_PHP_Dependencies() {
+  [ "${php_compatibility_skipped}" == 'y' ] || return 0
+
+  if [ -z "${php_option}" ] && [ ! -e "${php_install_dir}/bin/phpize" ] && [ "${phpmyadmin_flag}" == 'y' ]; then
+    Record_Skipped_Component "phpMyAdmin"
+    phpmyadmin_flag=n
+  fi
+  if [ -z "${php_option}" ] && [ -z "${mphp_ver}" ] && [ ! -e "${php_install_dir}/bin/phpize" ]; then
+    if [ -n "${phpcache_option}" ] || [ -n "${php_extensions}" ] || [ -n "${phpext_option}" ]; then
+      Record_Skipped_Component "selected PHP add-ons"
+      phpcache_option=""
+      php_extensions=""
+      phpext_option=""
+      pecl_zendguardloader=0 pecl_ioncube=0 pecl_sourceguardian=0 pecl_imagick=0 pecl_gmagick=0
+      pecl_fileinfo=0 pecl_imap=0 pecl_ldap=0 pecl_calendar=0 pecl_phalcon=0 pecl_yaf=0
+      pecl_redis=0 pecl_memcached=0 pecl_memcache=0 pecl_mongodb=0 pecl_swoole=0
+      pecl_xdebug=0 pecl_xlswriter=0 pecl_grpc=0 pecl_igbinary=0 pecl_msgpack=0 pecl_zstd=0
+    fi
+  fi
+}
+
 ARG_NUM=$#
-TEMP=`getopt -o hvV --long help,version,nginx_option:,apache,apache_mode_option:,apache_mpm_option:,php_option:,mphp_ver:,mphp_name:,mphp_addons,phpcache_option:,php_extensions:,nodejs,tomcat_option:,jdk_option:,db_option:,dbrootpwd:,dbclickhousepwd:,dbinstallmethod:,pureftpd,redis,valkey,memcached,clickhouse,phpmyadmin,ssh_port:,firewall,md5sum,reboot -- "$@" 2>/dev/null`
+TEMP=`getopt -o hvV --long help,version,nginx_option:,apache,apache_mode_option:,apache_mpm_option:,php_option:,php_install_method:,mphp_ver:,mphp_name:,mphp_addons,phpcache_option:,php_extensions:,nodejs,nodejs_option:,tomcat_option:,jdk_option:,db_option:,dbrootpwd:,dbclickhousepwd:,dbinstallmethod:,pureftpd,redis,valkey,memcached,clickhouse,phpmyadmin,skip-unsupported,ssh_port:,firewall,md5sum,reboot -- "$@" 2>/dev/null`
 [ $? != 0 ] && echo "${CWARNING}ERROR: unknown argument! ${CEND}" && Show_Help && exit 1
 eval set -- "${TEMP}"
 while :; do
@@ -147,8 +231,8 @@ while :; do
   --php_option)
     php_option=$2
     shift 2
-    [[ ! ${php_option} =~ ^[1-9]$|^1[0-5]$ ]] && {
-      echo "${CWARNING}php_option input error! Please only input number 1~15${CEND}"
+    [[ ! ${php_option} =~ ^[1-9]$|^1[0-6]$ ]] && {
+      echo "${CWARNING}php_option input error! Please only input number 1~16${CEND}"
       exit 1
     }
     [ -e "${php_install_dir}/bin/phpize" ] && {
@@ -156,12 +240,20 @@ while :; do
       unset php_option
     }
     ;;
+  --php_install_method)
+    php_install_method=$2
+    shift 2
+    [[ ! "${php_install_method}" =~ ^(auto|dnf|apt|source)$ ]] && {
+      echo "${CWARNING}php_install_method input error! Please only input 'auto', 'dnf', 'apt' or 'source'${CEND}"
+      exit 1
+    }
+    ;;
   --mphp_ver)
     mphp_ver=$2
     mphp_flag=y
     shift 2
-    [[ ! "${mphp_ver}" =~ ^5[3-6]$|^7[0-4]$|^8[0-5]$ ]] && {
-      echo "${CWARNING}mphp_ver input error! Please only input number 53~85${CEND}"
+    [[ ! "${mphp_ver}" =~ ^5[3-6]$|^7[0-4]$|^8[0-6]$ ]] && {
+      echo "${CWARNING}mphp_ver input error! Please only input number 53~86${CEND}"
       exit 1
     }
     ;;
@@ -212,8 +304,23 @@ while :; do
     nodejs_flag=y
     shift 1
     [ -e "${nodejs_install_dir}/bin/node" ] && {
-      echo "${CWARNING}Nodejs already installed! ${CEND}"
-      unset nodejs_flag
+      [ -z "${nodejs_installed_warned}" ] && echo "${CWARNING}Nodejs already installed! ${CEND}"
+      nodejs_installed_warned=1
+      unset nodejs_flag nodejs_option
+    }
+    ;;
+  --nodejs_option)
+    nodejs_option=$2
+    nodejs_flag=y
+    shift 2
+    [[ ! ${nodejs_option} =~ ^(1|2|3|16|24|26)$ ]] && {
+      echo "${CWARNING}nodejs_option input error! Please only input 1(26), 2(24) or 3(16)${CEND}"
+      exit 1
+    }
+    [ -e "${nodejs_install_dir}/bin/node" ] && {
+      [ -z "${nodejs_installed_warned}" ] && echo "${CWARNING}Nodejs already installed! ${CEND}"
+      nodejs_installed_warned=1
+      unset nodejs_flag nodejs_option
     }
     ;;
   --tomcat_option)
@@ -239,8 +346,8 @@ while :; do
   --db_option)
     db_option=$2
     shift 2
-    if [[ "${db_option}" =~ ^[0-9]$|^1[0-6]$ ]]; then
-      if [ "${db_option}" == '13' ]; then
+    if [[ "${db_option}" =~ ^[0-9]$|^1[0-9]$|^2[0-2]$ ]]; then
+      if [[ "${db_option}" =~ ^13$|^1[8-9]$|^2[0-2]$ ]]; then
         [ -e "${pgsql_install_dir}/bin/psql" ] && {
           echo "${CWARNING}PostgreSQL already installed! ${CEND}"
           unset db_option
@@ -257,7 +364,7 @@ while :; do
         }
       fi
     else
-      echo "${CWARNING}db_option input error! Please only input number 0~16${CEND}"
+      echo "${CWARNING}db_option input error! Please only input number 0~22${CEND}"
       exit 1
     fi
     ;;
@@ -327,6 +434,10 @@ while :; do
       unset phpmyadmin_flag
     }
     ;;
+  --skip-unsupported)
+    skip_unsupported_flag=y
+    shift 1
+    ;;
   --ssh_port)
     ssh_port=$2
     shift 2
@@ -357,17 +468,6 @@ if [ -n "${mphp_name}" ] && [ -z "${mphp_ver}" ]; then
 fi
 # instance id: 74 + b => 74b (PATH: ${php_install_dir}74b, service: php74b-fpm, socket: /dev/shm/php74b-cgi.sock)
 [ "${mphp_flag}" == 'y' ] && mphp_inst="${mphp_ver}${mphp_name}"
-
-if [ "${db_option}" == '15' ]; then
-  [ "${dbinstallmethod}" != '1' ] && {
-    echo "${CWARNING}MySQL 9.7 supports binary installation only; use --dbinstallmethod 1.${CEND}"
-    exit 1
-  }
-  MySQL97_OS_Supported || {
-    echo "${CWARNING}MySQL 9.7 requires x86_64 with RHEL 8+, Debian 12+, or Ubuntu 22+.${CEND}"
-    exit 1
-  }
-fi
 
 # Check md5sum
 if [ ${ARG_NUM} == 0 ] && [ ! -e ~/.oneinstack ]; then
@@ -636,6 +736,7 @@ if [ ${ARG_NUM} == 0 ]; then
           echo -e "\t${CMSG} 2${CEND}. Install MySQL-5.7"
           echo -e "\t${CMSG} 3${CEND}. Install MySQL-5.6"
           echo -e "\t${CMSG} 4${CEND}. Install MySQL-5.5"
+          echo -e "\t${CMSG}17${CEND}. Install MariaDB-12.3 (LTS)"
           echo -e "\t${CMSG} 5${CEND}. Install MariaDB-10.11"
           echo -e "\t${CMSG} 6${CEND}. Install MariaDB-11.8 (LTS)"
           echo -e "\t${CMSG} 7${CEND}. Install MariaDB-11.4 (LTS)"
@@ -645,12 +746,17 @@ if [ ${ARG_NUM} == 0 ]; then
           echo -e "\t${CMSG}10${CEND}. Install Percona-5.7"
           echo -e "\t${CMSG}11${CEND}. Install Percona-5.6"
           echo -e "\t${CMSG}12${CEND}. Install Percona-5.5"
-          echo -e "\t${CMSG}13${CEND}. Install PostgreSQL"
+          echo -e "\t${CMSG}22${CEND}. Install PostgreSQL-19"
+          echo -e "\t${CMSG}13${CEND}. Install PostgreSQL-18"
+          echo -e "\t${CMSG}18${CEND}. Install PostgreSQL-17"
+          echo -e "\t${CMSG}19${CEND}. Install PostgreSQL-16"
+          echo -e "\t${CMSG}20${CEND}. Install PostgreSQL-15"
+          echo -e "\t${CMSG}21${CEND}. Install PostgreSQL-14"
           echo -e "\t${CMSG}14${CEND}. Install MongoDB"
           read -e -p "Please input a number:(Default 0 press Enter) " db_option
           db_option=${db_option:-0}
-          if [[ "${db_option}" =~ ^[0-9]$|^1[0-6]$ ]]; then
-            if [ "${db_option}" == '13' ]; then
+          if [[ "${db_option}" =~ ^[0-9]$|^1[0-9]$|^2[0-2]$ ]]; then
+            if [[ "${db_option}" =~ ^13$|^1[8-9]$|^2[0-2]$ ]]; then
               [ -e "${pgsql_install_dir}/bin/psql" ] && { echo "${CWARNING}PostgreSQL already installed! ${CEND}"; unset db_option; break; }
             elif [ "${db_option}" == '14' ]; then
               [ -e "${mongo_install_dir}/bin/mongod" ] && { echo "${CWARNING}MongoDB already installed! ${CEND}"; unset db_option; break; }
@@ -658,7 +764,7 @@ if [ ${ARG_NUM} == 0 ]; then
               [ -d "${db_install_dir}/support-files" ] && { echo "${CWARNING}MySQL already installed! ${CEND}"; unset db_option; break; }
             fi
             while :; do
-              if [ "${db_option}" == '13' ]; then
+              if [[ "${db_option}" =~ ^13$|^1[8-9]$|^2[0-2]$ ]]; then
                 read -e -p "Please input the postgres password of PostgreSQL(default: ${dbpostgrespwd}): " dbpwd
                 dbpwd=${dbpwd:-${dbpostgrespwd}}
               elif [ "${db_option}" == '14' ]; then
@@ -670,7 +776,7 @@ if [ ${ARG_NUM} == 0 ]; then
               fi
               [ -n "`echo ${dbpwd} | grep '[+|&]'`" ] && { echo "${CWARNING}input error,not contain a plus sign (+) and & ${CEND}"; continue; }
               if (( ${#dbpwd} >= 5 )); then
-                if [ "${db_option}" == '13' ]; then
+                if [[ "${db_option}" =~ ^13$|^1[8-9]$|^2[0-2]$ ]]; then
                   dbpostgrespwd=${dbpwd}
                 elif [ "${db_option}" == '14' ]; then
                   dbmongopwd=${dbpwd}
@@ -685,13 +791,16 @@ if [ ${ARG_NUM} == 0 ]; then
             # choose install methods
             if [ "${db_option}" == '15' ]; then
               MySQL97_OS_Supported || {
-                echo "${CWARNING}MySQL 9.7 requires x86_64 with RHEL 8+, Debian 12+, or Ubuntu 22+.${CEND}"
+                echo "${CWARNING}MySQL 9.7 requires x86_64 or aarch64 with RHEL 8+, Debian 12+, or Ubuntu 22+.${CEND}"
                 unset db_option
                 break
               }
               dbinstallmethod=1
               echo "MySQL 9.7 will be installed from the official binary package."
-            elif [[ "${db_option}" =~ ^[0-9]$|^1[0-4]$|^16$ ]]; then
+            elif [[ "${db_option}" =~ ^13$|^1[8-9]$|^2[0-2]$ ]]; then
+              dbinstallmethod=2
+              echo "PostgreSQL will be installed from source."
+            elif [[ "${db_option}" =~ ^[0-9]$|^1[0-2]$|^14$|^1[6-7]$ ]]; then
               while :; do echo
                 echo "Please choose installation of the database:"
                 echo -e "\t${CMSG}1${CEND}. Install database from binary package."
@@ -707,7 +816,7 @@ if [ ${ARG_NUM} == 0 ]; then
             fi
             break
           else
-            echo "${CWARNING}input error! Please only input number 0~16${CEND}"
+            echo "${CWARNING}input error! Please only input number 0~22${CEND}"
           fi
         done
       fi
@@ -725,27 +834,61 @@ if [ ${ARG_NUM} == 0 ]; then
         [ -e "${php_install_dir}/bin/phpize" ] && { echo "${CWARNING}PHP already installed! ${CEND}"; unset php_option; break; }
         while :; do echo
           echo 'Please select a version of the PHP:'
-          echo -e "\t${CMSG} 1${CEND}. Install php-5.3"
-          echo -e "\t${CMSG} 2${CEND}. Install php-5.4"
-          echo -e "\t${CMSG} 3${CEND}. Install php-5.5"
-          echo -e "\t${CMSG} 4${CEND}. Install php-5.6"
-          echo -e "\t${CMSG} 5${CEND}. Install php-7.0"
-          echo -e "\t${CMSG} 6${CEND}. Install php-7.1"
-          echo -e "\t${CMSG} 7${CEND}. Install php-7.2"
-          echo -e "\t${CMSG} 8${CEND}. Install php-7.3"
-          echo -e "\t${CMSG} 9${CEND}. Install php-7.4"
-          echo -e "\t${CMSG}10${CEND}. Install php-8.0"
-          echo -e "\t${CMSG}11${CEND}. Install php-8.1"
-          echo -e "\t${CMSG}12${CEND}. Install php-8.2"
-          echo -e "\t${CMSG}13${CEND}. Install php-8.3"
-          echo -e "\t${CMSG}14${CEND}. Install php-8.4"
-          echo -e "\t${CMSG}15${CEND}. Install php-8.5"
-          read -e -p "Please input a number:(Default 15 press Enter) " php_option
-          php_option=${php_option:-15}
-          if [[ ! ${php_option} =~ ^[1-9]$|^1[0-5]$ ]]; then
-            echo "${CWARNING}input error! Please only input number 1~15${CEND}"
+          php_icu_version=$(PHP_System_ICU_Version)
+          php_default_option=$(PHP_Default_Compatible_Option "${php_icu_version}" 2>/dev/null)
+          if [ -z "${php_icu_version}" ]; then
+            if PHP_OS_ICU_Fallback_Version >/dev/null 2>&1; then
+              echo "${CWARNING}System ICU is not detected; source-build PHP/ICU compatibility is unverified until dependencies are installed.${CEND}"
+            else
+              echo "${CWARNING}No tested ICU fallback is mapped for ${Platform} ${VERSION_ID:-${VERSION_MAIN_ID}}, and no installed ICU version was detected.${CEND}"
+            fi
+            PHP_ICU_Manual_Test_Advice
           else
-            break
+            php_os_icu_mapped=1
+            PHP_ICU_OS_Compatibility_Notice "${php_icu_version}" || php_os_icu_mapped=0
+            if [ -z "${php_default_option}" ]; then
+              echo "${CWARNING}No listed PHP version is compatible with system ICU ${php_icu_version}.${CEND}"
+              PHP_ICU_Manual_Test_Advice
+              Skip_Unsupported_Component "PHP" "no listed PHP version is compatible with system ICU ${php_icu_version}" || exit 1
+              php_flag=n
+              unset php_option
+              php_compatibility_skipped=y
+              break
+            fi
+            if [ "${php_os_icu_mapped}" -eq 0 ]; then
+              PHP_ICU_Manual_Test_Advice
+            fi
+          fi
+          php_default_option=${php_default_option:-15}
+          php_version_labels=(5.3 5.4 5.5 5.6 7.0 7.1 7.2 7.3 7.4 8.0 8.1 8.2 8.3 8.4 8.5 8.6)
+          for php_menu_option in {1..16}; do
+            php_code=$(PHP_Option_To_Code "${php_menu_option}")
+            if PHP_Option_Is_Available "${php_code}" "${php_icu_version}"; then
+              if PHP_Pkg_Eligible "${php_code}"; then
+                [ "${Family}" == "rhel" ] && php_pkg_tag="DNF/Remi" || php_pkg_tag="APT/Sury"
+                printf '\t%s%2s%s. Install php-%s (%s)\n' "${CMSG}" "${php_menu_option}" "${CEND}" "${php_version_labels[$((php_menu_option - 1))]}" "${php_pkg_tag}"
+              else
+                php_icu_range=$(PHP_ICU_Range "${php_code}")
+                printf '\t%s%2s%s. Install php-%s (ICU %s)\n' "${CMSG}" "${php_menu_option}" "${CEND}" "${php_version_labels[$((php_menu_option - 1))]}" "${php_icu_range}"
+              fi
+            fi
+          done
+          if [ -n "${php_icu_version}" ]; then
+            echo "Source-compiled PHP choices are filtered to tested ICU ranges containing system ICU ${php_icu_version}."
+          else
+            echo "System ICU is not detected; source-build compatibility will be checked again before compilation."
+          fi
+          read -e -p "Please input a number:(Default ${php_default_option} press Enter) " php_option
+          php_option=${php_option:-${php_default_option}}
+          if [[ ! ${php_option} =~ ^[1-9]$|^1[0-6]$ ]]; then
+            echo "${CWARNING}input error! Please only input number 1~16${CEND}"
+          else
+            php_code=$(PHP_Option_To_Code "${php_option}")
+            if ! PHP_Option_Is_Available "${php_code}" "${php_icu_version}"; then
+              echo "${CWARNING}PHP ${php_version_labels[$((php_option - 1))]} source build is incompatible with system ICU ${php_icu_version}; choose a listed version.${CEND}"
+            else
+              break
+            fi
           fi
         done
       fi
@@ -760,7 +903,7 @@ if [ ${ARG_NUM} == 0 ]; then
   fi
 
   # PHP opcode cache and extensions
-  if [[ ${php_option} =~ ^[1-9]$|^1[0-5]$ ]] || [ -e "${php_install_dir}/bin/phpize" ]; then
+  if [[ ${php_option} =~ ^[1-9]$|^1[0-6]$ ]] || [ -e "${php_install_dir}/bin/phpize" ]; then
     while :; do echo
       read -e -p "Do you want to install opcode cache of the PHP? [y/n]: " phpcache_flag
       if [[ ! ${phpcache_flag} =~ ^[y,n]$ ]]; then
@@ -829,7 +972,7 @@ if [ ${ARG_NUM} == 0 ]; then
               fi
             done
           fi
-          if [[ ${php_option} =~ ^[5-9]$|^1[0-5]$ ]] || [[ "${PHP_main_ver}" =~ ^7.[0-4]$|^8.[0-5]$ ]]; then
+          if [[ ${php_option} =~ ^[5-9]$|^1[0-6]$ ]] || [[ "${PHP_main_ver}" =~ ^7.[0-4]$|^8.[0-6]$ ]]; then
             while :; do
               echo 'Please select a opcode cache of the PHP:'
               echo -e "\t${CMSG}1${CEND}. Install Zend OPcache"
@@ -926,7 +1069,26 @@ if [ ${ARG_NUM} == 0 ]; then
     if [[ ! ${nodejs_flag} =~ ^[y,n]$ ]]; then
       echo "${CWARNING}input error! Please only input 'y' or 'n'${CEND}"
     else
-      [ "${nodejs_flag}" == 'y' -a -e "${nodejs_install_dir}/bin/node" ] && { echo "${CWARNING}Nodejs already installed! ${CEND}"; unset nodejs_flag; }
+      if [ "${nodejs_flag}" == 'y' ]; then
+        if [ -e "${nodejs_install_dir}/bin/node" ]; then
+          echo "${CWARNING}Nodejs already installed! ${CEND}"
+          unset nodejs_flag
+        else
+          while :; do echo
+            echo 'Please select a version of the Nodejs:'
+            echo -e "\t${CMSG}1${CEND}. Install Node.js 26 LTS (${nodejs26_ver})"
+            echo -e "\t${CMSG}2${CEND}. Install Node.js 24 LTS (${nodejs24_ver})"
+            echo -e "\t${CMSG}3${CEND}. Install Node.js 16 (${nodejs_oldver}, CentOS 7 / glibc < 2.28)"
+            read -e -p "Please input a number:(Default 1 press Enter) " nodejs_option
+            nodejs_option=${nodejs_option:-1}
+            if [[ ! "${nodejs_option}" =~ ^(1|2|3|16|24|26)$ ]]; then
+              echo "${CWARNING}input error! Please only input number 1~3${CEND}"
+            else
+              break
+            fi
+          done
+        fi
+      fi
       break
     fi
   done
@@ -943,7 +1105,7 @@ if [ ${ARG_NUM} == 0 ]; then
   done
 
   # check phpMyAdmin
-  if [[ ${php_option} =~ ^[1-9]$|^1[0-5]$ ]] || [ -e "${php_install_dir}/bin/phpize" ]; then
+  if [[ ${php_option} =~ ^[1-9]$|^1[0-6]$ ]] || [ -e "${php_install_dir}/bin/phpize" ]; then
     while :; do echo
       read -e -p "Do you want to install phpMyAdmin? [y/n]: " phpmyadmin_flag
       if [[ ! ${phpmyadmin_flag} =~ ^[y,n]$ ]]; then
@@ -1000,6 +1162,91 @@ if [ ${ARG_NUM} == 0 ]; then
   done
 fi
 
+# Normalize architecture-specific database install methods before compatibility checks.
+[ "${armplatform}" == 'y' ] && [ "${db_option}" != '15' ] && dbinstallmethod=2
+
+# Resolve known per-component incompatibilities before package download or installation.
+if [ "${Family}" == 'rhel' ] && [ "${RHEL_ver:-0}" -lt 8 ]; then
+  case "${php_option}" in
+    15) Skip_PHP_Component primary 85 "PHP 8.5 requires RHEL/CentOS 8+" || exit 1 ;;
+    16) Skip_PHP_Component primary 86 "PHP 8.6 requires RHEL/CentOS 8+" || exit 1 ;;
+  esac
+  case "${mphp_ver}" in
+    85) Skip_PHP_Component mphp 85 "PHP 8.5 requires RHEL/CentOS 8+" || exit 1 ;;
+    86) Skip_PHP_Component mphp 86 "PHP 8.6 requires RHEL/CentOS 8+" || exit 1 ;;
+  esac
+fi
+
+if [[ ${php_option} =~ ^[1-9]$|^1[0-6]$ ]] && [ ! -e "${php_install_dir}/bin/phpize" ]; then
+  php_code=$(PHP_Option_To_Code "${php_option}")
+  if ! PHP_Pkg_Eligible "${php_code}"; then
+    PHP_Check_ICU_Compatibility "${php_code}"
+    php_icu_check_status=$?
+    if [ "${php_icu_check_status}" -eq 1 ]; then
+      Skip_PHP_Component primary "${php_code}" "the system ICU version is outside the tested range for a source build" || exit 1
+    fi
+  fi
+fi
+if [ "${mphp_flag}" == 'y' ] && [ "${mphp_addons_flag}" != 'y' ] && [ ! -e "${php_install_dir}${mphp_inst}/bin/phpize" ]; then
+  if ! PHP_Pkg_Eligible "${mphp_ver}"; then
+    PHP_Check_ICU_Compatibility "${mphp_ver}"
+    php_icu_check_status=$?
+    if [ "${php_icu_check_status}" -eq 1 ]; then
+      Skip_PHP_Component mphp "${mphp_ver}" "the system ICU version is outside the tested range for a source build" || exit 1
+    fi
+  fi
+fi
+
+Normalize_Skipped_PHP_Dependencies
+
+# Swoole 6.3.0 only supports PHP through 8.5.99. PHP 8.6 removed internal
+# Zend APIs used by this release, so let users explicitly skip the extension
+# before the installer starts downloading or building it.
+swoole_php86_selected=n
+if [ "${pecl_swoole:-0}" == '1' ]; then
+  if [ "${php_option:-}" == '16' ] || [ "${mphp_ver:-}" == '86' ]; then
+    swoole_php86_selected=y
+  elif [ -z "${php_option:-}" ] && [ "${mphp_addons_flag:-n}" != 'y' ] && [ -x "${php_install_dir}/bin/php-config" ]; then
+    configured_php_version=$(${php_install_dir}/bin/php-config --version 2>/dev/null || true)
+    [ "${configured_php_version%.*}" == '8.6' ] && swoole_php86_selected=y
+  fi
+fi
+if [ "${swoole_php86_selected}" == 'y' ]; then
+  Skip_Unsupported_Component "Swoole PHP extension" "Swoole 6.3.0 supports PHP 8.2 through 8.5.99; PHP 8.6 is unsupported" || exit 1
+  pecl_swoole=0
+fi
+
+if [ "${db_option}" == '15' ]; then
+  mysql97_skip_reason=""
+  if [ "${dbinstallmethod}" != '1' ]; then
+    mysql97_skip_reason="MySQL 9.7 supports binary installation only"
+  elif ! MySQL97_OS_Supported; then
+    mysql97_skip_reason="MySQL 9.7 requires x86_64 or aarch64 with RHEL 8+, Debian 12+, or Ubuntu 22+"
+  fi
+  if [ -n "${mysql97_skip_reason}" ]; then
+    Skip_Unsupported_Component "MySQL 9.7" "${mysql97_skip_reason}" || exit 1
+    db_option=""
+    dbinstallmethod=""
+  fi
+fi
+
+if [[ "${db_option}" =~ ^[6-7]$|^17$ ]] && [ "${dbinstallmethod}" == '1' ] && [ "${mysql_glibc}" != '2.28' ]; then
+  case "${db_option}" in
+    6) unsupported_db_name="MariaDB ${mariadb118_ver}" ;;
+    7) unsupported_db_name="MariaDB ${mariadb114_ver}" ;;
+    17) unsupported_db_name="MariaDB ${mariadb123_ver}" ;;
+  esac
+  Skip_Unsupported_Component "${unsupported_db_name}" "the binary package requires glibc 2.28+ (current: ${glibc_ver:-unknown}); choose MariaDB 10.11 or the source install method" || exit 1
+  db_option=""
+  dbinstallmethod=""
+fi
+
+if [ "${db_option}" == '14' ] && [ -z "${mongodb_pkg}" ]; then
+  Skip_Unsupported_Component "MongoDB ${mongodb_ver}" "no binary package is available for this OS (supported: RHEL/Rocky/Alma 8+, Debian 12+, Ubuntu 20.04+)" || exit 1
+  db_option=""
+  dbinstallmethod=""
+fi
+
 if [[ ${nginx_option} =~ ^[1-4]$ ]] || [ "${apache_flag}" == 'y' ] || [ "${caddy_flag}" == 'y' ] || [[ ${tomcat_option} =~ ^[1-5]$ ]] || [ "${phpmyadmin_flag}" == 'y' ]; then
   [ ! -d ${wwwroot_dir}/default ] && mkdir -p ${wwwroot_dir}/default
   [ ! -d ${wwwlogs_dir} ] && mkdir -p ${wwwlogs_dir}
@@ -1011,8 +1258,10 @@ if [ ! -e ~/.oneinstack ]; then
   downloadDepsSrc=1
   [ "${PM}" == 'apt-get' ] && apt-get -y update > /dev/null
   [ "${PM}" == 'yum' ] && yum clean all > /dev/null
-  ${PM} -y install wget gcc openssl tar bzip2 xz > /dev/null || {
-    for Package in wget gcc openssl tar bzip2 xz; do
+  xz_package=xz
+  [ "${PM}" == 'apt-get' ] && xz_package=xz-utils
+  ${PM} -y install wget gcc openssl tar bzip2 ${xz_package} > /dev/null || {
+    for Package in wget gcc openssl tar bzip2 ${xz_package}; do
       ${PM} -y install ${Package} > /dev/null
     done
   }
@@ -1029,7 +1278,7 @@ OUTIP_STATE=$(./include/ois.${ARCH} ip_state)
 # Check download source packages
 . ./include/check_download.sh
 
-[ "${armplatform}" == "y" ] && dbinstallmethod=2
+[ "${armplatform}" == "y" ] && [ "${db_option}" != '15' ] && dbinstallmethod=2
 checkDownload 2>&1 | tee -a ${oneinstack_dir}/install.log
 [ "${PIPESTATUS[0]}" -ne 0 ] && exit 1
 
@@ -1042,6 +1291,12 @@ if [ ! -e ~/.oneinstack ]; then
   case "${Family}" in
     "rhel")
       installDepsRHEL 2>&1 | tee ${oneinstack_dir}/install.log
+      if [ "${Platform}" == 'centos' ] && [ "${RHEL_ver}" == '7' ] && [ "${valkey_flag}" == 'y' ]; then
+        rpm -q devtoolset-11-gcc devtoolset-11-gcc-c++ >/dev/null 2>&1 || {
+          echo "${CFAILURE}Devtoolset 11 is required to build Valkey on CentOS 7.${CEND}"
+          exit 1
+        }
+      fi
       . include/init_RHEL.sh 2>&1 | tee -a ${oneinstack_dir}/install.log
       ;;
     "debian")
@@ -1064,6 +1319,37 @@ if [[ "${Family}" =~ ^debian$|^ubuntu$ ]]; then
   fixDebianCompatLibs 2>&1 | tee -a ${oneinstack_dir}/install.log
 fi
 
+# Final source-build compatibility checks run after OS dependencies are installed.
+if [[ ${php_option} =~ ^[1-9]$|^1[0-6]$ ]] && [ ! -e "${php_install_dir}/bin/phpize" ]; then
+  php_code=$(PHP_Option_To_Code "${php_option}")
+  if ! PHP_Pkg_Eligible "${php_code}"; then
+    PHP_Check_ICU_Compatibility "${php_code}"
+    php_icu_check_status=$?
+    if [ "${php_icu_check_status}" -ne 0 ]; then
+      Skip_PHP_Component primary "${php_code}" "the system ICU version is unavailable or outside the tested range for a source build" || exit 1
+    fi
+  fi
+fi
+if [ "${mphp_flag}" == 'y' ] && [ "${mphp_addons_flag}" != 'y' ] && [ ! -e "${php_install_dir}${mphp_inst}/bin/phpize" ]; then
+  if ! PHP_Pkg_Eligible "${mphp_ver}"; then
+    PHP_Check_ICU_Compatibility "${mphp_ver}"
+    php_icu_check_status=$?
+    if [ "${php_icu_check_status}" -ne 0 ]; then
+      Skip_PHP_Component mphp "${mphp_ver}" "the system ICU version is unavailable or outside the tested range for a source build" || exit 1
+    fi
+  fi
+fi
+Normalize_Skipped_PHP_Dependencies
+
+# CentOS 8's grpc build requires GCC 10 when the system compiler is older.
+if [ "${pecl_grpc}" == '1' ] && [ "${Platform}" == 'centos' ] && [ "${RHEL_ver}" == '8' ]; then
+  grpc_gcc_major=$(g++ -dumpversion 2>/dev/null | awk -F. '{print $1}')
+  if [[ "${grpc_gcc_major}" =~ ^[0-9]+$ ]] && [ "${grpc_gcc_major}" -lt 10 ] && [ ! -f /opt/rh/gcc-toolset-10/enable ]; then
+    Skip_Unsupported_Component "PHP gRPC extension" "GCC 10 or newer is required on CentOS 8 and gcc-toolset-10 is not installed" || exit 1
+    pecl_grpc=0
+  fi
+fi
+
 # start Time
 startTime=`date +%s`
 install_stat_id=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || echo "$$-${startTime}")
@@ -1080,7 +1366,7 @@ send_install_stat "start" 0
 Install_openSSL | tee -a ${oneinstack_dir}/install.log
 
 # Jemalloc
-if [[ ${nginx_option} =~ ^[1-3]$ ]] || [[ "${db_option}" =~ ^[0-9]$|^1[0-2]$|^1[5-6]$ ]]; then
+if [[ ${nginx_option} =~ ^[1-3]$ ]] || [[ "${db_option}" =~ ^[0-9]$|^1[0-2]$|^1[5-7]$ ]]; then
   . include/jemalloc.sh
   Install_Jemalloc | tee -a ${oneinstack_dir}/install.log
 fi
@@ -1095,6 +1381,8 @@ case "${db_option}" in
   0)
     . include/mysql-8.4.sh
     Install_MySQL84 2>&1 | tee -a ${oneinstack_dir}/install.log
+    mysql84_status=${PIPESTATUS[0]}
+    [ "${mysql84_status}" -ne 0 ] && exit "${mysql84_status}"
     ;;
   1)
     . include/mysql-8.0.sh
@@ -1103,6 +1391,8 @@ case "${db_option}" in
   2)
     . include/mysql-5.7.sh
     Install_MySQL57 2>&1 | tee -a ${oneinstack_dir}/install.log
+    mysql57_status=${PIPESTATUS[0]}
+    [ "${mysql57_status}" -ne 0 ] && exit "${mysql57_status}"
     ;;
   3)
     . include/mysql-5.6.sh
@@ -1120,6 +1410,10 @@ case "${db_option}" in
     . include/mariadb-11.8.sh
     Install_MariaDB118 2>&1 | tee -a ${oneinstack_dir}/install.log
     ;;
+  17)
+    . include/mariadb-12.3.sh
+    Install_MariaDB123 2>&1 | tee -a ${oneinstack_dir}/install.log
+    ;;
   7)
     . include/mariadb-11.4.sh
     Install_MariaDB114 2>&1 | tee -a ${oneinstack_dir}/install.log
@@ -1131,6 +1425,8 @@ case "${db_option}" in
   16)
     . include/percona-8.4.sh
     Install_Percona84 2>&1 | tee -a ${oneinstack_dir}/install.log
+    percona84_status=${PIPESTATUS[0]}
+    [ "${percona84_status}" -ne 0 ] && exit "${percona84_status}"
     ;;
   9)
     . include/percona-8.0.sh
@@ -1148,7 +1444,15 @@ case "${db_option}" in
     . include/percona-5.5.sh
     Install_Percona55 2>&1 | tee -a ${oneinstack_dir}/install.log
     ;;
-  13)
+  13|18|19|20|21|22)
+    case "${db_option}" in
+      13) pgsql_ver=${pgsql18_ver:-${pgsql_ver}} ;;
+      18) pgsql_ver=${pgsql17_ver} ;;
+      19) pgsql_ver=${pgsql16_ver} ;;
+      20) pgsql_ver=${pgsql15_ver} ;;
+      21) pgsql_ver=${pgsql14_ver} ;;
+      22) pgsql_ver=${pgsql19_ver} ;;
+    esac
     . include/postgresql.sh
     Install_PostgreSQL 2>&1 | tee -a ${oneinstack_dir}/install.log
     ;;
@@ -1192,68 +1496,77 @@ if [ "${apache_flag}" == 'y' ]; then
 fi
 
 # PHP
+php_install_status=0
 case "${php_option}" in
   1)
-    . include/php-5.3.sh
-    Install_PHP53 2>&1 | tee -a ${oneinstack_dir}/install.log
+    Install_PHP_With_Fallback 53 include/php-5.3.sh Install_PHP53 2>&1 | tee -a ${oneinstack_dir}/install.log
+    php_install_status=${PIPESTATUS[0]}
     ;;
   2)
-    . include/php-5.4.sh
-    Install_PHP54 2>&1 | tee -a ${oneinstack_dir}/install.log
+    Install_PHP_With_Fallback 54 include/php-5.4.sh Install_PHP54 2>&1 | tee -a ${oneinstack_dir}/install.log
+    php_install_status=${PIPESTATUS[0]}
     ;;
   3)
-    . include/php-5.5.sh
-    Install_PHP55 2>&1 | tee -a ${oneinstack_dir}/install.log
+    Install_PHP_With_Fallback 55 include/php-5.5.sh Install_PHP55 2>&1 | tee -a ${oneinstack_dir}/install.log
+    php_install_status=${PIPESTATUS[0]}
     ;;
   4)
-    . include/php-5.6.sh
-    Install_PHP56 2>&1 | tee -a ${oneinstack_dir}/install.log
+    Install_PHP_With_Fallback 56 include/php-5.6.sh Install_PHP56 2>&1 | tee -a ${oneinstack_dir}/install.log
+    php_install_status=${PIPESTATUS[0]}
     ;;
   5)
-    . include/php-7.0.sh
-    Install_PHP70 2>&1 | tee -a ${oneinstack_dir}/install.log
+    Install_PHP_With_Fallback 70 include/php-7.0.sh Install_PHP70 2>&1 | tee -a ${oneinstack_dir}/install.log
+    php_install_status=${PIPESTATUS[0]}
     ;;
   6)
-    . include/php-7.1.sh
-    Install_PHP71 2>&1 | tee -a ${oneinstack_dir}/install.log
+    Install_PHP_With_Fallback 71 include/php-7.1.sh Install_PHP71 2>&1 | tee -a ${oneinstack_dir}/install.log
+    php_install_status=${PIPESTATUS[0]}
     ;;
   7)
-    . include/php-7.2.sh
-    Install_PHP72 2>&1 | tee -a ${oneinstack_dir}/install.log
+    Install_PHP_With_Fallback 72 include/php-7.2.sh Install_PHP72 2>&1 | tee -a ${oneinstack_dir}/install.log
+    php_install_status=${PIPESTATUS[0]}
     ;;
   8)
-    . include/php-7.3.sh
-    Install_PHP73 2>&1 | tee -a ${oneinstack_dir}/install.log
+    Install_PHP_With_Fallback 73 include/php-7.3.sh Install_PHP73 2>&1 | tee -a ${oneinstack_dir}/install.log
+    php_install_status=${PIPESTATUS[0]}
     ;;
   9)
-    . include/php-7.4.sh
-    Install_PHP74 2>&1 | tee -a ${oneinstack_dir}/install.log
+    Install_PHP_With_Fallback 74 include/php-7.4.sh Install_PHP74 2>&1 | tee -a ${oneinstack_dir}/install.log
+    php_install_status=${PIPESTATUS[0]}
     ;;
   10)
-    . include/php-8.0.sh
-    Install_PHP80 2>&1 | tee -a ${oneinstack_dir}/install.log
+    Install_PHP_With_Fallback 80 include/php-8.0.sh Install_PHP80 2>&1 | tee -a ${oneinstack_dir}/install.log
+    php_install_status=${PIPESTATUS[0]}
     ;;
   11)
-    . include/php-8.1.sh
-    Install_PHP81 2>&1 | tee -a ${oneinstack_dir}/install.log
+    Install_PHP_With_Fallback 81 include/php-8.1.sh Install_PHP81 2>&1 | tee -a ${oneinstack_dir}/install.log
+    php_install_status=${PIPESTATUS[0]}
     ;;
   12)
-    . include/php-8.2.sh
-    Install_PHP82 2>&1 | tee -a ${oneinstack_dir}/install.log
+    Install_PHP_With_Fallback 82 include/php-8.2.sh Install_PHP82 2>&1 | tee -a ${oneinstack_dir}/install.log
+    php_install_status=${PIPESTATUS[0]}
     ;;
   13)
-    . include/php-8.3.sh
-    Install_PHP83 2>&1 | tee -a ${oneinstack_dir}/install.log
+    Install_PHP_With_Fallback 83 include/php-8.3.sh Install_PHP83 2>&1 | tee -a ${oneinstack_dir}/install.log
+    php_install_status=${PIPESTATUS[0]}
     ;;
   14)
-    . include/php-8.4.sh
-    Install_PHP84 2>&1 | tee -a ${oneinstack_dir}/install.log
+    Install_PHP_With_Fallback 84 include/php-8.4.sh Install_PHP84 2>&1 | tee -a ${oneinstack_dir}/install.log
+    php_install_status=${PIPESTATUS[0]}
     ;;
   15)
-    . include/php-8.5.sh
-    Install_PHP85 2>&1 | tee -a ${oneinstack_dir}/install.log
+    Install_PHP_With_Fallback 85 include/php-8.5.sh Install_PHP85 2>&1 | tee -a ${oneinstack_dir}/install.log
+    php_install_status=${PIPESTATUS[0]}
+    ;;
+  16)
+    Install_PHP_With_Fallback 86 include/php-8.6.sh Install_PHP86 2>&1 | tee -a ${oneinstack_dir}/install.log
+    php_install_status=${PIPESTATUS[0]}
     ;;
 esac
+if [ "${php_install_status}" -ne 0 ]; then
+  echo "${CFAILURE}PHP installation failed with exit code ${php_install_status}; aborting remaining installation steps.${CEND}"
+  exit "${php_install_status}"
+fi
 
 PHP_addons() {
   # PHP opcode cache
@@ -1304,8 +1617,10 @@ PHP_addons() {
   # gmagick
   if [ "${pecl_gmagick}" == '1' ]; then
     . include/GraphicsMagick.sh
-    Install_GraphicsMagick 2>&1 | tee -a ${oneinstack_dir}/install.log
-    Install_pecl_gmagick 2>&1 | tee -a ${oneinstack_dir}/install.log
+    Install_GraphicsMagick 2>&1 | tee -a "${oneinstack_dir}/install.log"
+    if [ "${PIPESTATUS[0]}" -eq 0 ]; then
+      Install_pecl_gmagick 2>&1 | tee -a "${oneinstack_dir}/install.log"
+    fi
   fi
 
   # fileinfo
@@ -1396,6 +1711,11 @@ PHP_addons() {
   if [ "${pecl_swoole}" == '1' ]; then
     . include/pecl_swoole.sh
     Install_pecl_swoole 2>&1 | tee -a ${oneinstack_dir}/install.log
+    swoole_install_status=${PIPESTATUS[0]}
+    if [ "${swoole_install_status}" -ne 0 ]; then
+      echo "${CFAILURE}PHP Swoole installation failed with exit code ${swoole_install_status}; aborting remaining installation steps.${CEND}"
+      exit "${swoole_install_status}"
+    fi
   fi
 
   # xdebug
@@ -1414,6 +1734,11 @@ PHP_addons() {
   if [ "${pecl_grpc}" == '1' ]; then
     . include/pecl_grpc.sh
     Install_pecl_grpc 2>&1 | tee -a ${oneinstack_dir}/install.log
+    grpc_install_status=${PIPESTATUS[0]}
+    if [ "${grpc_install_status}" -ne 0 ]; then
+      echo "${CFAILURE}PHP gRPC installation failed with exit code ${grpc_install_status}; aborting remaining installation steps.${CEND}"
+      exit "${grpc_install_status}"
+    fi
   fi
 
   # pecl_pgsql
@@ -1532,34 +1857,51 @@ fi
 # Starting DB
 [ -d "/etc/mysql" ] && /bin/mv /etc/mysql{,_bk}
 [ -d "${db_install_dir}/support-files" ] && [ -z "`ps -ef 2>/dev/null | grep mysqld_safe | grep -v grep`" ] && { command -v service >/dev/null 2>&1 && service mysqld start || /etc/init.d/mysqld start; }
+if [ "${db_option}" == "0" ] && ! Wait_MySQL84 "${dbrootpwd}"; then
+  echo "${CFAILURE}MySQL did not become ready after startup. Check ${mysql_data_dir}/mysql-error.log. ${CEND}"
+  exit 1
+fi
+if [ "${db_option}" == "16" ] && declare -F Wait_Percona84 >/dev/null 2>&1 && ! Wait_Percona84 "${dbrootpwd}"; then
+  echo "${CFAILURE}Percona did not become ready after startup. Check ${percona_data_dir}/mysql-error.log. ${CEND}"
+  exit 1
+fi
+if [ "${db_option}" == "2" ] && declare -F Wait_MySQL57 >/dev/null 2>&1 && ! Wait_MySQL57 "${dbrootpwd}"; then
+  echo "${CFAILURE}MySQL did not become ready after startup. Check ${mysql_data_dir}/mysql-error.log. ${CEND}"
+  exit 1
+fi
 
 # reload php
 [ -e "${php_install_dir}/sbin/php-fpm" ] && { systemctl reload php-fpm 2>/dev/null || service php-fpm reload 2>/dev/null || kill -USR2 `cat ${php_install_dir}/var/run/php-fpm.pid 2>/dev/null` 2>/dev/null; }
-[ -n "${mphp_ver}" -a -e "${php_install_dir}${mphp_ver}/sbin/php-fpm" ] && { systemctl reload php${mphp_ver}-fpm 2>/dev/null || service php${mphp_ver}-fpm reload 2>/dev/null || kill -USR2 `cat ${php_install_dir}${mphp_ver}/var/run/php-fpm.pid 2>/dev/null` 2>/dev/null; }
+[ -n "${mphp_ver}" -a -e "${php_install_dir}${mphp_inst}/sbin/php-fpm" ] && { systemctl reload php${mphp_inst}-fpm 2>/dev/null || service php${mphp_inst}-fpm reload 2>/dev/null || kill -USR2 `cat ${php_install_dir}${mphp_inst}/var/run/php-fpm.pid 2>/dev/null` 2>/dev/null; }
 [ -e "${apache_install_dir}/bin/apachectl" ] && ${apache_install_dir}/bin/apachectl -k graceful
 
 endTime=`date +%s`
 ((installTime=($endTime-$startTime)/60))
 send_install_stat "done" "${installTime}"
-echo "####################Congratulations########################"
+if [ -n "${skipped_components}" ]; then
+  echo "####################Installation completed########################"
+  echo "The following components were skipped for manual installation: ${skipped_components}"
+else
+  echo "####################Congratulations########################"
+fi
 echo "Total OneinStack Install Time: ${CQUESTION}${installTime}${CEND} minutes"
 [[ "${nginx_option}" =~ ^[1-3]$ ]] && echo -e "\n$(printf "%-32s" "Nginx install dir":)${CMSG}${web_install_dir}${CEND}"
 [ "${apache_flag}" == 'y' ] && echo -e "\n$(printf "%-32s" "Apache install dir":)${CMSG}${apache_install_dir}${CEND}"
 [ "${caddy_flag}" == 'y' ] && echo -e "\n$(printf "%-32s" "Caddy install dir":)${CMSG}${caddy_install_dir}${CEND}"
 [[ "${tomcat_option}" =~ ^[1-5]$ ]] && echo -e "\n$(printf "%-32s" "Tomcat install dir":)${CMSG}${tomcat_install_dir}${CEND}"
-[[ "${db_option}" =~ ^[0-9]$|^1[0-2]$|^1[5-6]$ ]] && echo -e "\n$(printf "%-32s" "Database install dir:")${CMSG}${db_install_dir}${CEND}"
-[[ "${db_option}" =~ ^[0-9]$|^1[0-2]$|^1[5-6]$ ]] && echo "$(printf "%-32s" "Database data dir:")${CMSG}${db_data_dir}${CEND}"
-[[ "${db_option}" =~ ^[0-9]$|^1[0-2]$|^1[5-6]$ ]] && echo "$(printf "%-32s" "Database user:")${CMSG}root${CEND}"
-[[ "${db_option}" =~ ^[0-9]$|^1[0-2]$|^1[5-6]$ ]] && echo "$(printf "%-32s" "Database password:")${CMSG}${dbrootpwd}${CEND}"
-[ "${db_option}" == '13' ] && echo -e "\n$(printf "%-32s" "PostgreSQL install dir:")${CMSG}${pgsql_install_dir}${CEND}"
-[ "${db_option}" == '13' ] && echo "$(printf "%-32s" "PostgreSQL data dir:")${CMSG}${pgsql_data_dir}${CEND}"
-[ "${db_option}" == '13' ] && echo "$(printf "%-32s" "PostgreSQL user:")${CMSG}postgres${CEND}"
-[ "${db_option}" == '13' ] && echo "$(printf "%-32s" "postgres password:")${CMSG}${dbpostgrespwd}${CEND}"
+[[ "${db_option}" =~ ^[0-9]$|^1[0-2]$|^1[5-7]$ ]] && echo -e "\n$(printf "%-32s" "Database install dir:")${CMSG}${db_install_dir}${CEND}"
+[[ "${db_option}" =~ ^[0-9]$|^1[0-2]$|^1[5-7]$ ]] && echo "$(printf "%-32s" "Database data dir:")${CMSG}${db_data_dir}${CEND}"
+[[ "${db_option}" =~ ^[0-9]$|^1[0-2]$|^1[5-7]$ ]] && echo "$(printf "%-32s" "Database user:")${CMSG}root${CEND}"
+[[ "${db_option}" =~ ^[0-9]$|^1[0-2]$|^1[5-7]$ ]] && echo "$(printf "%-32s" "Database password:")${CMSG}${dbrootpwd}${CEND}"
+[[ "${db_option}" =~ ^13$|^1[8-9]$|^2[0-2]$ ]] && echo -e "\n$(printf "%-32s" "PostgreSQL install dir:")${CMSG}${pgsql_install_dir}${CEND}"
+[[ "${db_option}" =~ ^13$|^1[8-9]$|^2[0-2]$ ]] && echo "$(printf "%-32s" "PostgreSQL data dir:")${CMSG}${pgsql_data_dir}${CEND}"
+[[ "${db_option}" =~ ^13$|^1[8-9]$|^2[0-2]$ ]] && echo "$(printf "%-32s" "PostgreSQL user:")${CMSG}postgres${CEND}"
+[[ "${db_option}" =~ ^13$|^1[8-9]$|^2[0-2]$ ]] && echo "$(printf "%-32s" "postgres password:")${CMSG}${dbpostgrespwd}${CEND}"
 [ "${db_option}" == '14' ] && echo -e "\n$(printf "%-32s" "MongoDB install dir:")${CMSG}${mongo_install_dir}${CEND}"
 [ "${db_option}" == '14' ] && echo "$(printf "%-32s" "MongoDB data dir:")${CMSG}${mongo_data_dir}${CEND}"
 [ "${db_option}" == '14' ] && echo "$(printf "%-32s" "MongoDB user:")${CMSG}root${CEND}"
 [ "${db_option}" == '14' ] && echo "$(printf "%-32s" "MongoDB password:")${CMSG}${dbmongopwd}${CEND}"
-[[ "${php_option}" =~ ^[1-9]$|^1[0-5]$ ]] && echo -e "\n$(printf "%-32s" "PHP install dir:")${CMSG}${php_install_dir}${CEND}"
+[[ "${php_option}" =~ ^[1-9]$|^1[0-6]$ ]] && echo -e "\n$(printf "%-32s" "PHP install dir:")${CMSG}${php_install_dir}${CEND}"
 [ "${mphp_flag}" == 'y' ] && echo "$(printf "%-32s" "PHP${mphp_inst} install dir:")${CMSG}${php_install_dir}${mphp_inst}${CEND}"
 [ "${mphp_flag}" == 'y' ] && echo "$(printf "%-32s" "PHP${mphp_inst} service:")${CMSG}php${mphp_inst}-fpm${CEND}"
 [ "${mphp_flag}" == 'y' ] && echo "$(printf "%-32s" "PHP${mphp_inst} socket:")${CMSG}/dev/shm/php${mphp_inst}-cgi.sock${CEND}"

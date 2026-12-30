@@ -106,6 +106,14 @@ Install_PHP74() {
     command -v patch >/dev/null 2>&1 || ${PM} -y install patch
     patch -p1 < ../php-7.4-CVE-2026-109618-109619.patch
   fi
+  if [ -f ../php-7.4-CVE-2026-1119.patch ]; then
+    command -v patch >/dev/null 2>&1 || ${PM} -y install patch
+    patch -p1 < ../php-7.4-CVE-2026-1119.patch
+  fi
+  if [ -f ../php-7.4-CVE-2026-1217.patch ]; then
+    command -v patch >/dev/null 2>&1 || ${PM} -y install patch
+    patch -p1 < ../php-7.4-CVE-2026-1217.patch
+  fi
   if [ -e ext/openssl/openssl.c ] && ! grep -Eqi '^#ifdef RSA_SSLV23_PADDING' ext/openssl/openssl.c; then
     sed -i '/OPENSSL_SSLV23_PADDING/i#ifdef RSA_SSLV23_PADDING' ext/openssl/openssl.c
     sed -i '/OPENSSL_SSLV23_PADDING/a#endif' ext/openssl/openssl.c
@@ -135,7 +143,7 @@ Install_PHP74() {
   [ -e ext/pdo_sqlite/pdo_sqlite.c ] && sed -i 's@sqlite3_db_config(sqlite_handle, SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION, \([01]\), NULL)@sqlite3_enable_load_extension(sqlite_handle, \1)@g' ext/pdo_sqlite/pdo_sqlite.c
   [ -f configure ] && sed -i 's@libxml-2.0 >= 2.9.4@libxml-2.0 >= 2.9.0@g; s@zlib >= 1.2.11@zlib >= 1.2.7@g' configure
   make clean
-  export PKG_CONFIG_PATH=${openssl_install_dir}/lib/pkgconfig:${curl_install_dir}/lib/pkgconfig:${freetype_install_dir}/lib/pkgconfig:/usr/local/lib/pkgconfig:$PKG_CONFIG_PATH
+  export PKG_CONFIG_PATH=${openssl_install_dir}/lib/pkgconfig:${curl_install_dir}/lib/pkgconfig:${freetype_install_dir}/lib/pkgconfig:/usr/local/lib/pkgconfig${PHP_ICU_PKG_CONFIG_PATH:+:${PHP_ICU_PKG_CONFIG_PATH}}${PKG_CONFIG_PATH:+:${PKG_CONFIG_PATH}}
   [ ! -d "${php_install_dir}" ] && mkdir -p ${php_install_dir}
   [ "${phpcache_option}" == '1' ] && phpcache_arg='--enable-opcache' || phpcache_arg='--disable-opcache'
   if [ "${apache_mode_option}" == '2' ]; then

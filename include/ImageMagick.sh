@@ -44,12 +44,16 @@ Install_pecl_imagick() {
     if [[ "${PHP_main_ver}" =~ ^5.3$ ]]; then
       tar xzf imagick-${imagick_oldver}.tgz
       pushd imagick-${imagick_oldver} > /dev/null
-    elif [[ "${PHP_main_ver}" =~ ^8.5$ ]]; then
+    elif [[ "${PHP_main_ver}" =~ ^8.[5-6]$ ]]; then
       tar xzf imagick-${imagick_php85_ver}.tgz
       pushd imagick-${imagick_php85_ver} > /dev/null
     else
       tar xzf imagick-${imagick_ver}.tgz
       pushd imagick-${imagick_ver} > /dev/null
+    fi
+    if [[ "${PHP_main_ver}" == '8.6' ]]; then
+      # PHP 8.6 removed XtOffsetOf; use its standard C equivalent (Imagick#795).
+      sed -i 's/XtOffsetOf/offsetof/g' imagick.c php_imagick_defs.h
     fi
     export PKG_CONFIG_PATH=/usr/local/lib/pkgconfig
     ${php_install_dir}/bin/phpize
@@ -57,7 +61,8 @@ Install_pecl_imagick() {
     make -j ${THREAD} && make install
     popd > /dev/null
     if [ -f "${phpExtensionDir}/imagick.so" ]; then
-      echo 'extension=imagick.so' > ${php_install_dir}/etc/php.d/03-imagick.ini
+      rm -f "${php_install_dir}/etc/php.d/03-imagick.ini"
+      echo 'extension=imagick.so' > "${php_install_dir}/etc/php.d/35-imagick.ini"
       echo "${CSUCCESS}PHP imagick module installed successfully! ${CEND}"
       rm -rf imagick-${imagick_ver} imagick-${imagick_oldver} imagick-${imagick_php85_ver}
     else
@@ -68,8 +73,8 @@ Install_pecl_imagick() {
 }
 
 Uninstall_pecl_imagick() {
-  if [ -e "${php_install_dir}/etc/php.d/03-imagick.ini" ]; then
-    rm -f ${php_install_dir}/etc/php.d/03-imagick.ini
+  if [ -e "${php_install_dir}/etc/php.d/03-imagick.ini" ] || [ -e "${php_install_dir}/etc/php.d/35-imagick.ini" ]; then
+    rm -f "${php_install_dir}/etc/php.d/03-imagick.ini" "${php_install_dir}/etc/php.d/35-imagick.ini"
     echo; echo "${CMSG}PHP imagick module uninstall completed${CEND}"
   else
     echo; echo "${CWARNING}PHP imagick module does not exist! ${CEND}"

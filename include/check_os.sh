@@ -15,6 +15,30 @@ else
   kill -9 $$; exit 1;
 fi
 
+fixDebian10ArchiveSources() {
+  [ "${Platform}" == 'debian' ] && [ "${Debian_ver}" == '10' ] || return 1
+  local apt_source changed=0 uses_archive=0
+  for apt_source in /etc/apt/sources.list /etc/apt/sources.list.d/*.list; do
+    [ -f "${apt_source}" ] || continue
+    if grep -Eq '^[[:space:]]*deb(-src)?[[:space:]]+.*(deb|security|ftp(\.[a-z]{2})?)\.debian\.org([[:space:]]|/).*[[:space:]]buster' "${apt_source}"; then
+      sed -E -i '/^[[:space:]]*deb(-src)?[[:space:]].*[[:space:]]buster/ {
+        s@https?://(deb|security)\.debian\.org/debian-security/?([[:space:]])@http://archive.debian.org/debian-security\2@g
+        s@https?://security\.debian\.org/?([[:space:]])@http://archive.debian.org/debian-security\1@g
+        s@https?://(deb|ftp(\.[a-z]{2})?)\.debian\.org/debian/?([[:space:]])@http://archive.debian.org/debian\3@g
+      }' "${apt_source}"
+      changed=1
+      uses_archive=1
+    elif grep -Eq '^[[:space:]]*deb(-src)?[[:space:]]+.*archive\.debian\.org([[:space:]]|/).*[[:space:]]buster' "${apt_source}"; then
+      uses_archive=1
+    fi
+  done
+  if [ "${uses_archive}" -eq 1 ]; then
+    mkdir -p /etc/apt/apt.conf.d
+    echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99oneinstack-debian-archive
+  fi
+  [ "${changed}" -eq 1 ]
+}
+
 # Get OS Version
 Platform=${ID,,}
 VERSION_MAIN_ID=${VERSION_ID%%.*}
@@ -35,6 +59,16 @@ if [[ "${Platform}" =~ ^centos$|^rhel$|^almalinux$|^rocky$|^fedora$|^amzn$|^ol$|
         sed -i -e 's@^mirrorlist=@#mirrorlist=@g' \
                -e 's@^#\?baseurl=https\?://mirror.centos.org/centos/\$releasever/\(.*\)@baseurl=https://mirrors.aliyun.com/centos-vault/7.9.2009/\1\n        https://vault.centos.org/7.9.2009/\1@g' \
                -e 's@^#\?baseurl=https\?://mirror.centos.org/altarch/\$releasever/\(.*\)@baseurl=https://mirrors.aliyun.com/centos-vault/altarch/7.9.2009/\1\n        https://vault.centos.org/altarch/7.9.2009/\1@g' \
+               /etc/yum.repos.d/CentOS-*.repo
+        yum clean all > /dev/null 2>&1
+      fi
+    elif [ "${VERSION_MAIN_ID}" == '8' ]; then
+      # CentOS Linux 8 (EOL 2021-12-31) and CentOS Stream 8 (EOL 2024-05-31):
+      # mirrorlist.centos.org is offline. Switch to 8.5.2111 / 8-stream vault with multi-mirror fallback.
+      if grep -qE '^mirrorlist=https?://mirrorlist.centos.org|^baseurl=https?://mirror.centos.org' /etc/yum.repos.d/CentOS-*.repo 2>/dev/null; then
+        sed -i -e 's@^mirrorlist=@#mirrorlist=@g' \
+               -e 's@^#\?baseurl=https\?://mirror.centos.org/\$contentdir/\$releasever/\(.*\)@baseurl=https://mirrors.aliyun.com/centos-vault/8.5.2111/\1\n        https://vault.centos.org/8.5.2111/\1@g' \
+               -e 's@^#\?baseurl=https\?://mirror.centos.org/\$contentdir/\$stream/\(.*\)@baseurl=https://mirrors.aliyun.com/centos-vault/8-stream/\1\n        https://vault.centos.org/8-stream/\1@g' \
                /etc/yum.repos.d/CentOS-*.repo
         yum clean all > /dev/null 2>&1
       fi
@@ -77,7 +111,11 @@ elif [[ "${Platform}" =~ ^debian$|^deepin$|^kali$ ]]; then
   PM=apt-get
   Family=debian
   Debian_ver=${VERSION_MAIN_ID}
-  if [[ "${Platform}" =~ ^deepin$ ]]; then
+  if [ "${Platform}" == 'debian' ] && [ "${Debian_ver}" == '10' ]; then
+    # Debian 10 (buster) reached EOL (2024-06-30): deb.debian.org/security.debian.org
+    # buster repos moved to archive.debian.org with expired Valid-Until timestamps.
+    fixDebian10ArchiveSources >/dev/null 2>&1 || true
+  elif [[ "${Platform}" =~ ^deepin$ ]]; then
     [[ "${Debian_ver}" =~ ^20$ ]] && Debian_ver=10
     [[ "${Debian_ver}" =~ ^23$ ]] && Debian_ver=11
   elif [[ "${Platform}" =~ ^kali$ ]]; then
@@ -101,12 +139,14 @@ elif [[ "${Platform}" =~ ^ubuntu$|^linuxmint$|^elementary$ ]]; then
   fi
 else
   echo "${CFAILURE}Does not support this OS ${CEND}"
+  echo "${CWARNING}For an unlisted OS, upgrade ICU and test the PHP/ICU combination yourself, or upgrade to a supported OS release.${CEND}"
   kill -9 $$; exit 1;
 fi
 
 # Check OS Version
 if [ ${RHEL_ver} -lt 7 >/dev/null 2>&1 ] || [ ${Debian_ver} -lt 9 >/dev/null 2>&1 ] || [ ${Ubuntu_ver} -lt 16 >/dev/null 2>&1 ]; then
   echo "${CFAILURE}Does not support this OS, Please install CentOS 7+,Debian 9+,Ubuntu 16+ ${CEND}"
+  echo "${CWARNING}If you keep this older release, upgrade ICU and test your PHP/ICU combination manually; otherwise upgrade to a supported OS release.${CEND}"
   kill -9 $$; exit 1;
 fi
 
@@ -151,6 +191,14 @@ else
   mysql_glibc=2.17
   mysql84_ver=${mysql84_oldver}
   mysql80_ver=${mysql80_oldver}
+fi
+
+# Percona 8.4's glibc2.28 binary links against OpenSSL 1.1, which newer
+# Debian/Ubuntu releases (glibc >= 2.35, OpenSSL 3) no longer ship.
+if [ -n "${glibc_ver}" ] && [ "$(printf '%s\n' 2.35 "${glibc_ver}" | sort -V | head -n1)" == "2.35" ]; then
+  percona84_glibc=2.35
+else
+  percona84_glibc=2.28
 fi
 
 # MongoDB 8.0 only provides distro-specific binary packages
@@ -205,9 +253,17 @@ fi
 
 THREAD=$(grep 'processor' /proc/cpuinfo | sort -u | wc -l)
 
-# MySQL 9.7 generic binaries require a modern x86_64 userspace.
+# MySQL 9.7 generic binaries require a modern x86_64 or aarch64 userspace.
+MySQL97_Arch() {
+  case "${ARCH}" in
+    x86_64) echo "x86_64" ;;
+    aarch64|arm64) echo "aarch64" ;;
+    *) return 1 ;;
+  esac
+}
+
 MySQL97_OS_Supported() {
-  [ "${ARCH}" != 'x86_64' ] && return 1
+  MySQL97_Arch >/dev/null || return 1
 
   case "${Family}" in
     rhel) [ "${RHEL_ver:-0}" -ge 8 ] ;;

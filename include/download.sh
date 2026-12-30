@@ -53,12 +53,18 @@ Download_src() {
   # Build URL fallback array
   local urls=()
   
-  # 1. ALWAYS inject mirrors.oneinstack.com/oneinstack/src as the absolute primary
-  local oneinstack_url="https://mirrors.oneinstack.com/oneinstack/src/${filename}"
+  # 1. ALWAYS inject cdn.oneinstack.com/oneinstack/src as the absolute primary
+  local oneinstack_url="https://cdn.oneinstack.com/oneinstack/src/${filename}"
   urls+=("${oneinstack_url}")
+
+  # PHP source archives use the OneinStack mirror as the CDN fallback.
+  local oneinstack_mirror_url="https://mirrors.oneinstack.com/oneinstack/src/${filename}"
+  if [[ "${filename}" =~ ^php-[0-9]+\.[0-9]+\.[0-9]+\.tar\.gz$ ]]; then
+    urls+=("${oneinstack_mirror_url}")
+  fi
   
   # 2. Add the requested src_url if it's different
-  if [ "${src_url}" != "${oneinstack_url}" ]; then
+  if [ "${src_url}" != "${oneinstack_url}" ] && [ "${src_url}" != "${oneinstack_mirror_url}" ]; then
     urls+=("${src_url}")
   fi
 
@@ -70,10 +76,37 @@ Download_src() {
   elif [[ "${filename}" =~ ^php-[0-9]+\.[0-9]+\.[0-9]+\.tar\.gz$ ]] && [[ "${src_url}" != *"www.php.net"* ]]; then
     urls+=("https://www.php.net/distributions/${filename}")
     urls+=("https://museum.php.net/php5/${filename}")
+  elif [ "${filename}" == "php-7.3-CVE-2026-1119.patch" ]; then
+    urls+=("https://raw.githubusercontent.com/oneinstack/oneinstack/main/src/php-7.3-CVE-2026-1119.patch")
+  elif [ "${filename}" == "php-7.3-CVE-2026-1217.patch" ]; then
+    urls+=("https://raw.githubusercontent.com/oneinstack/oneinstack/main/src/php-7.3-CVE-2026-1217.patch")
   elif [ "${filename}" == "php-7.4-CVE-2026-109618-109619.patch" ]; then
     urls+=("https://github.com/php/php-src/commit/712e60f9edfd03f0960fc4fc3c2c375f42b90aa2.patch")
+  elif [ "${filename}" == "php-7.4-CVE-2026-1119.patch" ]; then
+    urls+=("https://raw.githubusercontent.com/oneinstack/oneinstack/main/src/php-7.4-CVE-2026-1119.patch")
+  elif [ "${filename}" == "php-7.4-CVE-2026-1217.patch" ]; then
+    urls+=("https://raw.githubusercontent.com/oneinstack/oneinstack/main/src/php-7.4-CVE-2026-1217.patch")
+  elif [ "${filename}" == "php-8.0-CVE-2026-1217.patch" ]; then
+    urls+=("https://raw.githubusercontent.com/oneinstack/oneinstack/main/src/php-8.0-CVE-2026-1217.patch")
   elif [ "${filename}" == "php-8.1-CVE-2026-109618-109619.patch" ]; then
     urls+=("https://github.com/php/php-src/commit/1d7dec178a094e6e75b229ce22754045f8c6070a.patch")
+  elif [ "${filename}" == "php-8.1-CVE-2026-1217.patch" ]; then
+    urls+=("https://raw.githubusercontent.com/oneinstack/oneinstack/main/src/php-8.1-CVE-2026-1217.patch")
+  elif [ "${filename}" == "mysql-5.7-cmake4.patch" ]; then
+    urls+=("https://raw.githubusercontent.com/oneinstack/oneinstack/main/src/mysql-5.7-cmake4.patch")
+  elif [[ "${filename}" =~ ^openssl-([0-9]+\.[0-9]+\.[0-9]+[a-z]?)\.tar\.gz$ ]]; then
+    if [[ "${BASH_REMATCH[1]}" =~ ^[3-9]\. ]]; then
+      urls+=("https://github.com/openssl/openssl/releases/download/openssl-${BASH_REMATCH[1]}/${filename}")
+      urls+=("https://www.openssl.org/source/${filename}")
+    else
+      urls+=("https://www.openssl.org/source/${filename}")
+      urls+=("https://www.openssl.org/source/old/${BASH_REMATCH[1]%[a-z]}/${filename}")
+      urls+=("https://github.com/openssl/openssl/releases/download/OpenSSL_${BASH_REMATCH[1]//./_}/${filename}")
+    fi
+  elif [[ "${filename}" =~ ^openresty-[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\.tar\.gz$ ]]; then
+    urls+=("https://openresty.org/download/${filename}")
+  elif [[ "${filename}" =~ ^httpd-[0-9]+\.[0-9]+\.[0-9]+\.tar\.gz$ ]]; then
+    urls+=("https://archive.apache.org/dist/httpd/${filename}")
   elif [[ "${filename}" =~ ^nginx-[0-9]+\.[0-9]+\.[0-9]+\.tar\.gz$ ]]; then
     urls+=("https://nginx.org/download/${filename}")
   elif [[ "${filename}" =~ ^pcre2-([0-9]+\.[0-9]+)\.tar\.gz$ ]]; then
@@ -116,6 +149,14 @@ Download_src() {
     urls+=("https://github.com/openresty/luajit2/archive/refs/tags/v${BASH_REMATCH[1]}.tar.gz")
   elif [[ "${filename}" =~ ^lua-cjson-([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)\.tar\.gz$ ]]; then
     urls+=("https://github.com/openresty/lua-cjson/archive/refs/tags/${BASH_REMATCH[1]}.tar.gz")
+  elif [[ "${filename}" =~ ^mariadb-([0-9]+\.[0-9]+\.[0-9]+)-linux-systemd-x86_64\.tar\.gz$ ]]; then
+    urls+=("https://archive.mariadb.org/mariadb-${BASH_REMATCH[1]}/bintar-linux-systemd-x86_64/${filename}")
+    urls+=("https://mirrors.tuna.tsinghua.edu.cn/mariadb/mariadb-${BASH_REMATCH[1]}/bintar-linux-systemd-x86_64/${filename}")
+  elif [[ "${filename}" =~ ^mariadb-([0-9]+\.[0-9]+\.[0-9]+)\.tar\.gz$ ]]; then
+    urls+=("https://archive.mariadb.org/mariadb-${BASH_REMATCH[1]}/source/${filename}")
+    urls+=("https://mirrors.tuna.tsinghua.edu.cn/mariadb/mariadb-${BASH_REMATCH[1]}/source/${filename}")
+  elif [[ "${filename}" =~ ^fail2ban-([0-9]+\.[0-9]+\.[0-9]+)\.tar\.gz$ ]]; then
+    urls+=("https://github.com/fail2ban/fail2ban/archive/refs/tags/${BASH_REMATCH[1]}.tar.gz")
   fi
 
   local success=0
